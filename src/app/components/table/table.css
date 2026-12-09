@@ -244,10 +244,16 @@
 /* States */
 button.pc { cursor: default; }
 .pc.is-clickable { cursor: pointer; }
-.pc.is-clickable:hover { transform: translateY(-4px); box-shadow: var(--sh-low); }
+/* Hover lift only on devices with a real pointer: on touch screens :hover sticks after a tap. */
+@media (hover: hover) {
+  .pc.is-clickable:hover { transform: translateY(-4px); box-shadow: var(--sh-low); }
+}
 .pc.is-clickable:active { transform: translateY(-1px) scale(0.98); }
 .pc.is-highlight { box-shadow: var(--sh-low), 0 0 0 2px rgba(134, 239, 172, 0.9), 0 0 16px 3px rgba(74, 222, 128, 0.45); }
-.pc.is-selected { transform: translateY(-10px); box-shadow: var(--sh-lift), var(--sh-glow-gold); }
+/* Selected always shows its gold glow, whatever else is on the card (hover, tap, playable). */
+.pc.pc.is-selected,
+.pc.pc.is-selected:hover,
+.pc.pc.is-selected:active { transform: translateY(-10px); box-shadow: var(--sh-lift), var(--sh-glow-gold); }
 .pc.is-dimmed { filter: brightness(0.72) saturate(0.7); }
 .pc.is-disabled { filter: brightness(0.78) saturate(0.6); }
 .pc:focus-visible { outline: 2px solid #fde68a; outline-offset: 2px; }
@@ -475,7 +481,9 @@ button.pc { cursor: default; }
 }
 .fan-card.is-selected .fan-card-inner { transform: translateY(-22px); }
 .fan-card.is-selected:hover .fan-card-inner { transform: translateY(-26px) scale(1.04); }
-.fan-card .pc.is-selected { transform: none; }
+.fan-card .pc.pc.is-selected,
+.fan-card .pc.pc.is-selected:hover,
+.fan-card .pc.pc.is-selected:active { transform: none; }
 .fan-card.is-dragging .pc { box-shadow: var(--sh-lift), 0 30px 40px -14px rgba(0, 0, 0, 0.55); }
 .fan-card.is-loose .pc { box-shadow: var(--sh-low); }
 .fan-card:focus-visible .pc { outline: 2px solid #fde68a; outline-offset: 2px; }

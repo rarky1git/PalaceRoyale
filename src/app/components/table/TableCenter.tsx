@@ -12,6 +12,14 @@ import { anchorCenterIn, FLIGHT_EASE, handPositions, prefersReducedMotion, seede
 import type { TableSound } from './sounds';
 
 type Pt = { x: number; y: number };
+/** How a newly played card reaches the pile. flip: it was hidden in an opponent's hand, so it turns face up in flight. */
+type Entry = { from: Pt; delay: number; flip: boolean };
+
+function palaceSlots(state: GameState) {
+  const m = new Map<string, number>();
+  for (const p of state.players) p.palace.forEach((slot, i) => { if (slot.faceUp) m.set(slot.faceUp.id, i); });
+  return m;
+}
 
 export interface TableHint {
   text: string;
@@ -59,7 +67,9 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
   const [ghost, setGhost] = useState<Ghost | null>(null);
   const prevPileRef = useRef<Card[]>(pile);
   const prevVersionRef = useRef(state.version);
-  const entryRef = useRef(new Map<string, { from: Pt; delay: number }>());
+  const entryRef = useRef(new Map<string, Entry>());
+  // Where each opponent's face-up palace cards sat, so a card played from there flies from its slot.
+  const prevPalaceRef = useRef(palaceSlots(state));
   const reduced = prefersReducedMotion();
   const ghostKey = useRef(0);
 
@@ -71,43 +81,74 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
     return () => window.clearTimeout(t);
   }, [shakeToken]);
 
-  const sourcePoint = (cardId: string, actorId: string | undefined): Pt | null => {
+  const sourcePoint = (cardId: string, actorId: string | undefined, palace: Map<string, number>): Pt | null => {
     const root = rootRef.current;
     if (actorId === myPlayerId) {
       const h = handPositions.get(cardId);
       if (h && Date.now() - h.t < 15000) return h;
       return anchorCenterIn(root, 'hand') ?? anchorCenterIn(root, 'my-palace');
     }
-    if (actorId) return anchorCenterIn(root, `seat:${actorId}`);
+    if (actorId) {
+      const slot = palace.get(cardId);
+      if (slot !== undefined) {
+        return anchorCenterIn(root, `seat-${actorId}-fu-${slot}`) ?? anchorCenterIn(root, `seat-${actorId}-fd-${slot}`) ?? anchorCenterIn(root, `seat:${actorId}`);
+      }
+      return anchorCenterIn(root, `seat-${actorId}-fan`) ?? anchorCenterIn(root, `seat:${actorId}`);
+    }
     return anchorCenterIn(root, 'deck');
   };
 
-  // Work out, before paint, where newly played cards came from (M2).
-  useLayoutEffect(() => {
-    if (state.version === prevVersionRef.current) return;
-    const prevPile = prevPileRef.current;
-    prevVersionRef.current = state.version;
-    prevPileRef.current = pile;
+  // Work out where newly played cards came from (M2). This runs during render, before the new
+  // pile cards mount, so their starting point is ready when the flight begins. It reads the table
+  // as it was before this move (the opponent's fan still holds the card) and changes no state.
+  const entryVersionRef = useRef(state.version);
+  if (entryVersionRef.current !== state.version) {
+    entryVersionRef.current = state.version;
+    entryRef.current = new Map();
     const action = state.lastAction;
-    const root = rootRef.current;
-    const pileCenter = anchorCenterIn(root, 'pile');
-    if (!action || !pileCenter) return;
-    const actor = action.playerId;
-    entryRef.current.clear();
-
-    if (action.type === 'play' || action.type === 'sparkle' || action.type === 'one-card-palace') {
-      const prevIds = new Set(prevPile.map(c => c.id));
+    const pileCenter = anchorCenterIn(rootRef.current, 'pile');
+    if (action && pileCenter && (action.type === 'play' || action.type === 'sparkle' || action.type === 'one-card-palace')) {
+      const actor = action.playerId;
+      const prevIds = new Set(prevPileRef.current.map(c => c.id));
       const fresh = pile.filter(c => !prevIds.has(c.id));
       // A blind palace card flips over on the pile instead of flying in.
       const p = state.players.find(pl => pl.id === actor);
       const blind = !!p && p.hand.length === 0 && state.drawPile.length === 0 && p.palace.every(sl => !sl.faceUp)
         && fresh.length === 1;
-      if (blind) return;
-      fresh.forEach((c, i) => {
-        const from = sourcePoint(c.id, actor);
-        if (from) entryRef.current.set(c.id, { from: { x: from.x - pileCenter.x, y: from.y - pileCenter.y }, delay: i * 0.07 });
-      });
-      if (fresh.length) window.setTimeout(() => sound('snap'), reduced ? 0 : 380);
+      if (!blind) {
+        fresh.forEach((c, i) => {
+          const from = sourcePoint(c.id, actor, prevPalaceRef.current);
+          // Opponents' hand cards are hidden, so they turn face up on the way to the pile.
+          const flip = actor !== myPlayerId && !prevPalaceRef.current.has(c.id);
+          if (from) entryRef.current.set(c.id, { from: { x: from.x - pileCenter.x, y: from.y - pileCenter.y }, delay: i * 0.09, flip });
+        });
+      }
+    }
+  }
+
+  // After the move renders: sounds for cards landing, and ghosts for burns and pick-ups.
+  useLayoutEffect(() => {
+    if (state.version === prevVersionRef.current) return;
+    const prevPile = prevPileRef.current;
+    prevVersionRef.current = state.version;
+    prevPileRef.current = pile;
+    const prevPalace = prevPalaceRef.current;
+    prevPalaceRef.current = palaceSlots(state);
+    const action = state.lastAction;
+    const root = rootRef.current;
+    const pileCenter = anchorCenterIn(root, 'pile');
+    if (!action || !pileCenter) return;
+    const actor = action.playerId;
+
+    if (action.type === 'play' || action.type === 'sparkle' || action.type === 'one-card-palace') {
+      const entries = [...entryRef.current.values()];
+      const prevIds = new Set(prevPile.map(c => c.id));
+      const freshCount = pile.filter(c => !prevIds.has(c.id)).length;
+      if (freshCount) {
+        const flips = entries.some(e => e.flip);
+        if (flips && !reduced) window.setTimeout(() => sound('flip'), 260);
+        window.setTimeout(() => sound('snap'), reduced ? 0 : flips ? 560 : 380);
+      }
       return;
     }
 
@@ -121,7 +162,7 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
         kind: 'burn',
         cards: prevPile.slice(-5),
         played,
-        playedFrom: first ? sourcePoint(first.id, actor) : null,
+        playedFrom: first ? sourcePoint(first.id, actor, prevPalace) : null,
         pile: pileCenter,
         to: burn,
       });
@@ -193,11 +234,13 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
                     key={card.id}
                     className="table-pile-card"
                     style={{ zIndex: i }}
-                    initial={entry && !reduced ? { x: entry.from.x, y: entry.from.y, rotate: s.rot - 25, scale: 1.12 } : false}
+                    initial={entry && !reduced ? { x: entry.from.x, y: entry.from.y, rotate: s.rot - 25, scale: entry.flip ? 0.55 : 1.12 } : false}
                     animate={{ x: s.x, y: s.y, rotate: s.rot, scale: 1 }}
-                    transition={entry ? { duration: 0.48, ease: FLIGHT_EASE, delay: entry.delay } : { type: 'spring', stiffness: 300, damping: 26 }}
+                    transition={entry ? { duration: entry.flip ? 0.62 : 0.48, ease: FLIGHT_EASE, delay: entry.delay } : { type: 'spring', stiffness: 300, damping: 26 }}
                   >
-                    <PlayingCard card={card} size="table" />
+                    {entry?.flip && !reduced
+                      ? <FlipInCard card={card} delay={entry.delay} />
+                      : <PlayingCard card={card} size="table" />}
                   </motion.div>
                 );
               })}
@@ -271,6 +314,24 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
 }
 
 /** A face-down palace card flipping over on the pile (M3, E6, E7). */
+/** A card that leaves an opponent's hand face down and turns face up mid-flight (M2). */
+function FlipInCard({ card, delay }: { card: Card; delay: number }) {
+  const [face, setFace] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setFace(true), (delay + 0.3) * 1000);
+    return () => window.clearTimeout(t);
+  }, [delay]);
+  return (
+    <motion.div
+      initial={{ scaleX: 1, y: 0 }}
+      animate={{ scaleX: [1, 1, 0, 1], y: [0, -10, -14, 0] }}
+      transition={{ duration: 0.62, delay, times: [0, 0.3, 0.48, 1], ease: 'easeInOut' }}
+    >
+      <PlayingCard card={card} faceDown={!face} size="table" />
+    </motion.div>
+  );
+}
+
 function RevealCard({ reveal }: { reveal: { card: Card; ok: boolean; nearMiss: boolean } }) {
   const reduced = prefersReducedMotion();
   const [face, setFace] = useState(reduced);

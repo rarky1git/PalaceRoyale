@@ -42,7 +42,7 @@ export function anchorEl(root: ParentNode | null | undefined, anchor: string): E
     const id = anchor.slice(5);
     return root.querySelector(`[data-seat="${CSS.escape(id)}"]`);
   }
-  return root.querySelector(`[data-anchor="${anchor}"]`);
+  return root.querySelector(`[data-anchor="${CSS.escape(anchor)}"]`);
 }
 
 export function anchorCenter(root: ParentNode | null | undefined, anchor: string) {

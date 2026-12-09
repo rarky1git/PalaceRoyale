@@ -162,7 +162,7 @@ function OpponentSeat({ player, turn, isCurrentTurn, isThinking, isSetup, elimin
       {medal && <span className="seat-medal" aria-label="Finished">{medal}</span>}
 
       {!isSetup && (
-        <div className="seat-fan" aria-hidden="true">
+        <div className="seat-fan" aria-hidden="true" data-anchor={`seat-${player.id}-fan`}>
           {Array.from({ length: shown }, (_, i) => {
             const offset = i - (shown - 1) / 2;
             const angle = shown > 1 ? (offset / ((shown - 1) / 2)) * (fanSpread / 2) : 0;
