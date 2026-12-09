@@ -300,7 +300,7 @@ export default function MultiplayerGamePage() {
   if (!gameState) return null;
 
   return (
-    <div className="h-screen flex flex-col">
+    <div className="h-dvh flex flex-col">
       <div className="flex items-center justify-between px-3 py-2 bg-green-950 text-white shrink-0">
         <button onClick={() => navigate('/')} className="text-sm text-green-300 hover:text-white">← Home</button>
         <span className="text-sm font-bold">
