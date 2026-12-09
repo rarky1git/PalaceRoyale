@@ -1,5 +1,6 @@
 import { PalaceSlot, Card } from '../game-engine';
-import { PlayingCard } from './PlayingCard';
+import { PlayingCard, type CardSize } from './PlayingCard';
+import { seededTilt } from './table/tableKit';
 
 interface PalaceDisplayProps {
   palace: PalaceSlot[];
@@ -11,29 +12,25 @@ interface PalaceDisplayProps {
   onFaceDownClick?: (slotIndex: number) => void;
   small?: boolean;
   mini?: boolean;
+  size?: CardSize;
   playerName?: string;
-  statsText?: string; // Short stats string shown next to player name (e.g. "🥇2 🥈1")
+  statsText?: string;
   centered?: boolean;
   showRotation?: boolean;
   playableCardIds?: string[];
   isGameOver?: boolean;
+  /** Keep empty slots visible (setup), and give each slot a DOM anchor for cards to fly to. */
+  showEmptySlots?: boolean;
+  /** Prefix for slot anchors, e.g. "my-palace" gives my-palace-fd-0 / my-palace-fu-0. */
+  anchorPrefix?: string;
 }
 
-// Deterministic rotation seeded by card identity (produces different angles per card)
-function seededRandom(seed: string): number {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash) + seed.charCodeAt(i);
-    hash |= 0;
-  }
-  return ((hash & 0x7fffffff) % 1000) / 1000;
-}
+const PX: Record<CardSize, number> = { mini: 26, small: 52, default: 48, table: 64, hand: 76 };
 
-function getCardRotation(cardId: string, range: number = 6): number {
-  const r = seededRandom(cardId);
-  return (r * range * 2) - range; // -range to +range degrees
-}
-
+/**
+ * A player's palace on the felt (H9, O3): three slots, each a face-down card with
+ * its face-up card laid across the lower half, slightly askew like real cards.
+ */
 export function PalaceDisplay({
   palace,
   isCurrentPlayer,
@@ -44,77 +41,91 @@ export function PalaceDisplay({
   onFaceDownClick,
   small,
   mini,
+  size,
   playerName,
   statsText,
   centered,
   showRotation,
   playableCardIds,
   isGameOver,
+  showEmptySlots,
+  anchorPrefix,
 }: PalaceDisplayProps) {
-  // True when every slot has lost its face-up card
+  const sz: CardSize = size ?? (mini ? 'mini' : small ? 'small' : 'default');
+  const cw = PX[sz];
+  const ch = cw * 1.4;
+  const drop = Math.round(cw * 0.42);
   const allFaceUpGone = palace.every(slot => !slot.faceUp);
+  const showFaceUpRow = showEmptySlots || !allFaceUpGone;
+  const slotH = showFaceUpRow ? ch + drop : ch;
 
   return (
-    <div
-      className={`flex flex-col gap-3.5 rounded-lg ${centered ? 'items-center' : 'items-start'}`}
-    >
+    <div className={`flex flex-col gap-2 ${centered ? 'items-center' : 'items-start'}`}>
       {playerName && (
         <div className="flex items-center gap-1">
-          <span className={`${small || mini ? 'text-[10px]' : 'text-xs'} font-bold text-gray-200 truncate max-w-32`}>
+          <span className={`${sz === 'mini' ? 'text-[10px]' : 'text-xs'} font-bold text-amber-100/90 truncate max-w-40`}>
             {playerName}
           </span>
-          {statsText && (
-            <span className={`${small || mini ? 'text-[10px]' : 'text-xs'} text-yellow-300 shrink-0`}>
-              {statsText}
-            </span>
-          )}
+          {statsText && <span className="text-xs text-yellow-300 shrink-0">{statsText}</span>}
         </div>
       )}
-      <div className={`flex ${mini ? 'gap-3' : 'gap-3'}`}>
+      <div className="flex" style={{ gap: Math.round(cw * 0.22) }}>
         {palace.map((slot, i) => {
-          const faceUpRot = showRotation && slot.faceUp ? getCardRotation(slot.faceUp.id) : 0;
-          const faceDownRot = showRotation && slot.faceDown ? getCardRotation('fd-' + i) : 0;
+          const upRot = showRotation && slot.faceUp ? seededTilt(slot.faceUp.id, 5) : 0;
+          const downRot = showRotation ? seededTilt(`fd-${i}-${anchorPrefix ?? ''}`, 4) : 0;
           const isFaceUpPlayable = !slot.faceUp || !playableCardIds || playableCardIds.includes(slot.faceUp.id);
-          // At end of game, show face-down cards on top so they can be revealed
-          // even when a face-up card is still present in the same slot.
           const faceDownOnTop = !!isGameOver && !!slot.faceDown && !!slot.faceUp;
+          const fdPlayable = !!(isCurrentPlayer && canPlayFaceDown && !slot.faceUp && slot.faceDown);
+          const fuPlayable = !!(isCurrentPlayer && canPlayFaceUp && slot.faceUp && isFaceUpPlayable);
+          const placeholder = (key: string, anchor?: string) => (
+            <div
+              key={key}
+              className="pc pc--empty palace-slot-target"
+              data-anchor={anchor}
+              style={{ ['--cw' as string]: `${cw}px`, width: cw, height: ch }}
+            />
+          );
           return (
-            <div key={i} className="flex flex-col-reverse items-center">
-              {/* Face up card — hidden (no placeholder) once all face-ups are gone */}
-              {!allFaceUpGone && (
-                <div className={`flex gap-2 ${faceDownOnTop ? '' : 'z-10'}`} style={showRotation && slot.faceUp ? { transform: `rotate(${faceUpRot}deg)` } : undefined}>
-                  {slot.faceUp ? (
-                    <PlayingCard
-                      card={slot.faceUp}
-                      small={small}
-                      mini={mini}
-                      selected={selectedCards.includes(slot.faceUp.id)}
-                      onClick={isCurrentPlayer && canPlayFaceUp && isFaceUpPlayable ? () => onCardClick?.(slot.faceUp!) : undefined}
-                      highlight={isCurrentPlayer && canPlayFaceUp && isFaceUpPlayable}
-                      disabled={canPlayFaceUp && !isFaceUpPlayable}
-                    />
-                  ) : (
-                    <div className={`${mini ? 'w-8 h-11' : small ? 'w-14 h-20' : 'w-12 h-18'} ${mini ? 'rounded' : 'rounded-lg'} border border-dashed border-gray-200/20`} />
-                  )}
-                </div>
-              )}
-              {/* Face down card — when all face-ups gone or game over, sits on top with no negative offset */}
+            <div key={i} className="relative" style={{ width: cw, height: slotH }}>
+              {/* Face-down card */}
               <div
-                className={`flex gap-2 -mr-[.5em] ${allFaceUpGone || faceDownOnTop ? '' : mini ? '-mb-[3em]' : '-mb-[5em]'} ${faceDownOnTop ? 'z-10' : ''}`}
-                style={showRotation && slot.faceDown ? { transform: `rotate(${faceDownRot}deg)` } : undefined}
+                className="absolute left-0 top-0"
+                style={{ transform: `rotate(${downRot}deg)`, zIndex: faceDownOnTop || !showFaceUpRow ? 3 : 1 }}
+                data-anchor={anchorPrefix ? `${anchorPrefix}-fd-${i}` : undefined}
               >
                 {slot.faceDown ? (
                   <PlayingCard
                     faceDown
-                    small={small}
-                    mini={mini}
-                    onClick={isCurrentPlayer && canPlayFaceDown && !slot.faceUp ? () => onFaceDownClick?.(i) : undefined}
-                    highlight={isCurrentPlayer && canPlayFaceDown && !slot.faceUp}
+                    size={sz}
+                    onClick={fdPlayable ? () => onFaceDownClick?.(i) : undefined}
+                    highlight={fdPlayable}
+                    ariaLabel={fdPlayable ? `Play face-down palace card ${i + 1}` : `Face-down palace card ${i + 1}`}
                   />
                 ) : (
-                  <div className={`${mini ? 'w-8 h-11' : small ? 'w-14 h-20' : 'w-12 h-18'} ${mini ? 'rounded' : 'rounded-lg'} border border-dashed border-gray-200`} />
+                  (showEmptySlots || !slot.faceUp) && placeholder('fd')
                 )}
               </div>
+              {/* Face-up card */}
+              {showFaceUpRow && (
+                <div
+                  className="absolute left-0"
+                  style={{ top: drop, transform: `rotate(${upRot}deg)`, zIndex: 2 }}
+                  data-anchor={anchorPrefix ? `${anchorPrefix}-fu-${i}` : undefined}
+                >
+                  {slot.faceUp ? (
+                    <PlayingCard
+                      card={slot.faceUp}
+                      size={sz}
+                      selected={selectedCards.includes(slot.faceUp.id)}
+                      onClick={fuPlayable ? () => onCardClick?.(slot.faceUp!) : undefined}
+                      highlight={fuPlayable}
+                      dimmed={!!(canPlayFaceUp && isCurrentPlayer && !isFaceUpPlayable)}
+                    />
+                  ) : (
+                    placeholder('fu')
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

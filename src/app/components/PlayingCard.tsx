@@ -1,5 +1,8 @@
+import type { CSSProperties, ReactNode } from 'react';
 import { Card, getRankDisplay, getSuitSymbol, getSuitColor } from '../game-engine';
 import { useSettings } from '../contexts/SettingsContext';
+
+export type CardSize = 'mini' | 'small' | 'default' | 'hand' | 'table';
 
 interface PlayingCardProps {
   card?: Card | null;
@@ -8,109 +11,139 @@ interface PlayingCardProps {
   onClick?: () => void;
   small?: boolean;
   mini?: boolean;
+  /** Explicit size; overrides small/mini. */
+  size?: CardSize;
   disabled?: boolean;
   highlight?: boolean;
+  /** Dim the card without disabling it (unplayable cards in your hand, H8). */
+  dimmed?: boolean;
+  /** Render as a plain div (for cards inside draggable wrappers). */
+  asDiv?: boolean;
+  className?: string;
+  style?: CSSProperties;
+  ariaLabel?: string;
 }
 
-export function PlayingCard({ card, faceDown, selected, onClick, small, mini, disabled, highlight }: PlayingCardProps) {
+const RANK_NAMES: Record<number, string> = { 11: 'Jack', 12: 'Queen', 13: 'King', 14: 'Ace' };
+
+export function cardName(card: Card) {
+  return `${RANK_NAMES[card.rank] ?? card.rank} of ${card.suit}`;
+}
+
+/** The crest on the back of every card (T3): a gold crown inside rings, on a lattice. */
+export function CardBackArt() {
+  return (
+    <span className="pc-back-art" aria-hidden="true">
+      <svg viewBox="0 0 40 40" className="pc-crest">
+        <circle cx="20" cy="20" r="15.5" fill="none" stroke="currentColor" strokeWidth="1.2" opacity="0.75" />
+        <circle cx="20" cy="20" r="12.5" fill="none" stroke="currentColor" strokeWidth="0.6" opacity="0.5" />
+        <path d="M11.5 25.5 L10 15.5 L15.2 19.6 L20 12 L24.8 19.6 L30 15.5 L28.5 25.5 Z" fill="currentColor" />
+        <rect x="11.5" y="26.6" width="17" height="2.4" rx="0.8" fill="currentColor" />
+        <circle cx="10" cy="15.2" r="1.3" fill="currentColor" />
+        <circle cx="20" cy="11.6" r="1.4" fill="currentColor" />
+        <circle cx="30" cy="15.2" r="1.3" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
+function Face({ card }: { card: Card }) {
+  const rank = getRankDisplay(card.rank);
+  const suit = getSuitSymbol(card.suit);
+  let center: ReactNode;
+  if (card.rank >= 11 && card.rank <= 13) {
+    center = (
+      <span className="pc-court">
+        <span className="pc-court-letter">{rank}</span>
+        <span className="pc-court-suit">{suit}</span>
+      </span>
+    );
+  } else if (card.rank === 14) {
+    center = <span className="pc-ace">{suit}</span>;
+  } else {
+    center = <span className="pc-pip">{suit}</span>;
+  }
+  return (
+    <>
+      <span className="pc-corner pc-corner--tl"><b>{rank}</b><i>{suit}</i></span>
+      <span className="pc-center">{center}</span>
+      <span className="pc-corner pc-corner--br"><b>{rank}</b><i>{suit}</i></span>
+    </>
+  );
+}
+
+export function PlayingCard({
+  card, faceDown, selected, onClick, small, mini, size, disabled, highlight, dimmed, asDiv, className = '', style, ariaLabel,
+}: PlayingCardProps) {
   const { settings } = useSettings();
-  const w = mini ? 'w-8 h-11' : small ? 'w-14 h-20' : 'w-12 h-18';
-  const textSize = mini ? 'text-[8px]' : small ? 'text-xs' : 'text-[11px]';
+  const sz: CardSize = size ?? (mini ? 'mini' : small ? 'small' : 'default');
+  const back = !card || faceDown;
+  const isRed = card && !back ? getSuitColor(card.suit) === 'red' : false;
+  const tint = !back && settings.beginnerMode && card
+    ? card.rank === 2 ? 'pc--tint-2' : card.rank === 10 ? 'pc--tint-10' : card.rank === 7 ? 'pc--tint-7' : ''
+    : '';
+  const classes = [
+    'pc',
+    `pc--${sz}`,
+    back ? 'pc--back' : 'pc--face',
+    isRed ? 'pc--red' : '',
+    tint,
+    selected ? 'is-selected' : '',
+    highlight ? 'is-highlight' : '',
+    dimmed ? 'is-dimmed' : '',
+    disabled ? 'is-disabled' : '',
+    onClick && !disabled ? 'is-clickable' : '',
+    className,
+  ].filter(Boolean).join(' ');
+  const label = ariaLabel ?? (back ? 'Face-down card' : cardName(card!));
+  const body = back ? <CardBackArt /> : <Face card={card!} />;
 
-  if (!card || faceDown) {
+  if (asDiv || !onClick) {
     return (
-      <button
-        onClick={onClick}
-        disabled={disabled && !onClick}
-        className={`${w} ${mini ? 'rounded border' : 'rounded-lg border-2'} flex items-center justify-center cursor-pointer
-          ${highlight ? 'border-yellow-400 bg-gradient-to-br from-blue-700 to-blue-900 shadow-lg shadow-yellow-400/50 [box-shadow:0_0_16px_4px_rgba(250,204,21,0.45)] animate-pulse' : 'border-gray-400 bg-gradient-to-br from-blue-600 to-blue-800'}
-          ${selected ? 'ring-1.5 ring-yellow-400 -translate-y-2 [box-shadow:0_0_10px_2px_rgba(250,204,21,0.65)]' : ''}
-          ${onClick && !disabled ? 'hover:brightness-110 active:scale-95' : ''}
-          transition-all shrink-0`}
-      >
-        <span className={`text-white ${mini ? 'text-xs' : 'text-lg'} font-bold`}>♠</span>
-      </button>
+      <div className={classes} style={style} role="img" aria-label={label}>
+        {body}
+      </div>
     );
   }
-
-  const color = getSuitColor(card.suit);
-  const isRed = color === 'red';
-
-  const beginnerBg = settings.beginnerMode
-    ? card.rank === 2 ? 'bg-blue-200'
-    : card.rank === 10 ? 'bg-red-200'
-    : card.rank === 7 ? 'bg-orange-200'
-    : 'bg-white'
-    : 'bg-white';
-
-  if (mini) {
-    return (
-      <button
-        onClick={onClick}
-        disabled={disabled}
-        className={`${w} rounded border ${beginnerBg} flex items-center justify-center cursor-pointer
-          ${selected ? 'border-yellow-400 ring-1 ring-yellow-400' : 'border-gray-300'}
-          ${disabled ? 'opacity-50' : ''}
-          transition-all shrink-0`}
-      >
-        <span className="flex flex-col items-center">
-          <span className={`text-[10px] font-bold leading-none ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-            {getRankDisplay(card.rank)}
-          </span>
-          <span className={`text-[9px] leading-none ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-            {getSuitSymbol(card.suit)}
-          </span>
-        </span>
-      </button>
-    );
-  }
-
   return (
     <button
+      type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`${w} rounded-lg border-2 ${beginnerBg} flex flex-col items-start justify-between p-0.5 cursor-pointer
-        ${selected ? 'border-yellow-400 ring-1.5 ring-yellow-400 -translate-y-2 shadow-lg' : 'border-gray-300'}
-        ${highlight ? 'border-green-400 ring-1.5 ring-green-400 shadow-lg shadow-green-400/50 [box-shadow:0_0_16px_4px_rgba(74,222,128,0.4)]' : ''}
-        ${onClick && !disabled ? 'hover:shadow-md active:scale-95' : ''}
-        ${disabled ? 'opacity-60' : ''}
-        transition-all shrink-0`}
+      className={classes}
+      style={style}
+      aria-label={label}
+      aria-pressed={selected || undefined}
     >
-      <div className={`${textSize} font-bold leading-none ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-        {getRankDisplay(card.rank)}
-      </div>
-      <div className={`self-center ${small ? 'text-base' : 'text-xl'} ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-        {getSuitSymbol(card.suit)}
-      </div>
-      <div className={`${textSize} font-bold leading-none self-end rotate-180 ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-        {getRankDisplay(card.rank)}
-      </div>
+      {body}
     </button>
   );
 }
 
-export function CardStack({ count, label }: { count: number; label: string }) {
+/**
+ * A stack of face-down cards with real thickness (P1): one edge per few cards,
+ * so the deck visibly shrinks as it is drawn from.
+ */
+export function CardStack({ count, label, anchor, emptyLabel = 'Empty' }: { count: number; label: string; anchor?: string; emptyLabel?: string }) {
+  const layers = Math.max(1, Math.min(10, Math.ceil(count / 5)));
   return (
-    <div className="flex flex-col items-center gap-1">
-      <div className="relative w-14 h-22">
-        {count > 2 && (
-          <div className="absolute top-0 left-1 w-14 h-20 rounded-lg border-2 border-gray-400 bg-gradient-to-br from-blue-600 to-blue-800" />
-        )}
-        {count > 1 && (
-          <div className="absolute top-0.5 left-0.5 w-14 h-20 rounded-lg border-2 border-gray-400 bg-gradient-to-br from-blue-600 to-blue-800" />
-        )}
-        {count > 0 && (
-          <div className="absolute top-1 left-0 w-14 h-20 rounded-lg border-2 border-gray-400 bg-gradient-to-br from-blue-600 to-blue-800 flex items-center justify-center">
-            <span className="text-white font-bold text-sm">{count}</span>
-          </div>
-        )}
-        {count === 0 && (
-          <div className="w-14 h-20 rounded-lg border-2 border-dashed border-gray-300 flex items-center justify-center">
-            <span className="text-gray-400 text-xs">Empty</span>
-          </div>
+    <div className="pc-stack" data-anchor={anchor}>
+      <div className="pc-stack-cards" role="img" aria-label={`${label}: ${count} cards`}>
+        {count === 0 ? (
+          <div className="pc pc--table pc--empty"><span>{emptyLabel}</span></div>
+        ) : (
+          Array.from({ length: layers }).map((_, i) => (
+            <div
+              key={i}
+              className="pc pc--table pc--back pc-stack-layer"
+              style={{ transform: `translate(${-i * 0.5}px, ${-i * 1.5}px)`, zIndex: i }}
+            >
+              {i === layers - 1 && <CardBackArt />}
+            </div>
+          ))
         )}
       </div>
-      <span className="text-[10px] text-gray-500 font-medium">{label}</span>
+      <span className="pc-stack-label">{label} <b>{count}</b></span>
     </div>
   );
 }
