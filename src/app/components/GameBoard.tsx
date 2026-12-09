@@ -1,9 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate } from 'react-router';
-import { Video, AlignLeft, AlignRight, ChevronLeft, ChevronRight, MessageCircle } from 'lucide-react';
+import { Video, AlignLeft, AlignRight, ChevronLeft, ChevronRight, MessageCircle, HelpCircle, Settings } from 'lucide-react';
 import { ChatBubble } from './ChatBubble';
-import { Video, AlignLeft, AlignRight, ChevronLeft, ChevronRight, HelpCircle, Settings } from 'lucide-react';
 import {
   GameState, Card, Player, PlayerStats,
   getPlayableCards, getBonusPlayableCards, getPlayerSource,
@@ -26,6 +25,7 @@ import { HowToPlayModal } from './HowToPlayModal';
 import { SettingsModal } from './SettingsModal';
 import { useSettings } from '../contexts/SettingsContext';
 import { TutorialOverlay, TUTORIAL_STEPS, TUTORIAL_SEEN_KEY } from './TutorialOverlay';
+import './GameBoard.css';
 
 // Seeded random per card ID for consistent rotations
 const DEFAULT_EMOJI = '🦆';
@@ -128,7 +128,6 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   const palaceValidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const oneCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevNudgeCountRef = useRef(gameState.nudgeCount ?? 0);
-  const [miniOpponents, setMiniOpponents] = useState(false);
   const [leaderboardPhase, setLeaderboardPhase] = useState<'game' | 'alltime'>('game');
   const [turnFlash, setTurnFlash] = useState(false);
   // Chat View (floating opponent overlay) — multiplayer only
@@ -152,7 +151,6 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
   // Palace visibility logic
   const palaceHasCards = me.palace.some(s => s.faceUp !== null || s.faceDown !== null);
-  const palaceIsActive = isSetup || (isPlaying && me.hand.length === 0 && gameState.drawPile.length === 0 && palaceHasCards);
   const showPalace = isSetup || palaceHasCards;
 
   useEffect(() => {
@@ -557,19 +555,10 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
   const myPlayerIndex = gameState.players.findIndex(p => p.id === myPlayerId);
   const totalPlayers = gameState.players.length;
-  const prevOpponent = totalPlayers > 1
-    ? gameState.players[(myPlayerIndex - 1 + totalPlayers) % totalPlayers]
-    : null;
-  const nextOpponent = totalPlayers > 2
-    ? gameState.players[(myPlayerIndex + 1) % totalPlayers]
-    : null;
-  const otherOpponents = gameState.players.filter(
-    p => p.id !== myPlayerId && p.id !== prevOpponent?.id && p.id !== nextOpponent?.id
-  );
+  // Keep seat positions tied to the viewer's place in the original turn order.
   const opponents = [
-    ...(prevOpponent ? [prevOpponent] : []),
-    ...(nextOpponent ? [nextOpponent] : []),
-    ...otherOpponents,
+    ...gameState.players.slice(myPlayerIndex + 1),
+    ...gameState.players.slice(0, myPlayerIndex),
   ];
   // Smart sort: during player's turn, playable cards first, then unplayable; otherwise rank order
   const sortedHand = (() => {
@@ -593,7 +582,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   const chatOpponent = isPlaying
     ? (currentPlayer && currentPlayer.id !== myPlayerId
         ? currentPlayer
-        : opponents[0] ?? null)
+        : opponents[opponents.length - 1] ?? null)
     : null;
   // The player who acted just before the current player (for "last played" info below chat view)
   const prevPlayerIndex = (gameState.currentPlayerIndex - 1 + totalPlayers) % totalPlayers;
@@ -634,7 +623,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   };
 
   return (
-    <div className="flex flex-col h-full bg-gradient-to-b from-green-900 to-green-800 text-white overflow-visible relative">
+    <div className="game-table relative flex min-h-full flex-col text-white">
       {/* Beginner mode: yellow flash overlay on player's turn */}
       <motion.div
         className="absolute inset-0 z-10 pointer-events-none bg-yellow-300"
@@ -991,66 +980,21 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         </div>
       )}
 
-      {/* Opponents area — hidden when chat mode is active */}
-      <div
-        className={`relative z-[1] flex p-2 ${miniOpponents ? 'gap-2' : 'gap-4'} shrink-0 overflow-x-auto cursor-pointer select-none ${chatMode ? 'hidden' : ''}`}
-        onClick={() => setMiniOpponents(v => !v)}
-      >
-        {prevOpponent && (
-          <>
-            <OpponentView
-              key={prevOpponent.id}
-              player={prevOpponent}
-              isCurrentTurn={gameState.players[gameState.currentPlayerIndex]?.id === prevOpponent.id}
-              isSetup={isSetup}
-              isEliminated={(gameState.eliminated || []).includes(prevOpponent.id)}
-              eliminated={gameState.eliminated || []}
-              mini={miniOpponents}
-              isBeforePlayer
-              deferredSetup={deferredSetup}
-              chatEntry={chatMessages?.[prevOpponent.id]}
-            />
-            <div className="shrink-0 w-px self-stretch bg-white/20 mx-1" />
-          </>
-        )}
-        {nextOpponent && (
-          <OpponentView
-            key={nextOpponent.id}
-            player={nextOpponent}
-            isCurrentTurn={gameState.players[gameState.currentPlayerIndex]?.id === nextOpponent.id}
-            isSetup={isSetup}
-            isEliminated={(gameState.eliminated || []).includes(nextOpponent.id)}
-            eliminated={gameState.eliminated || []}
-            mini={miniOpponents}
-            isAfterPlayer
-            deferredSetup={deferredSetup}
-            chatEntry={chatMessages?.[nextOpponent.id]}
-          />
-        )}
-        {otherOpponents.map(opp => (
-          <OpponentView
-            key={opp.id}
-            player={opp}
-            isCurrentTurn={gameState.players[gameState.currentPlayerIndex]?.id === opp.id}
-            isSetup={isSetup}
-            isEliminated={(gameState.eliminated || []).includes(opp.id)}
-            eliminated={gameState.eliminated || []}
-            mini={miniOpponents}
-            deferredSetup={deferredSetup}
-            chatEntry={chatMessages?.[opp.id]}
-          />
-        ))}
-        {opponents.length > 0 && (
-          <div className="flex items-start pt-1 pl-1 shrink-0">
-            <span className="text-[9px] text-green-500/60">{miniOpponents ? '＋' : '－'}</span>
-          </div>
-        )}
-      </div>
+      {!chatMode && opponents.length > 0 && (
+        <OpponentArc
+          opponents={opponents}
+          currentPlayerId={isPlaying ? currentPlayer?.id : undefined}
+          isSetup={isSetup}
+          eliminated={gameState.eliminated}
+          deferredSetup={deferredSetup}
+          chatMessages={chatMessages}
+        />
+      )}
 
       {/* Middle area: piles + log */}
-      <div className={`relative z-[1] flex-1 flex flex-col items-center ${chatMode ? 'justify-end' : 'justify-center'} gap-2 px-3 min-h-0 overflow-visible`}>
+      <div className={`relative z-[1] flex-1 flex flex-col items-center ${chatMode ? 'justify-end' : 'justify-center'} gap-2 px-3 py-2 shrink-0 overflow-visible`}>
         {/* Piles - larger */}
-        <div className="flex items-center gap-6">
+        <div className="table-piles flex items-center gap-4 sm:gap-6">
           <CardStack count={gameState.drawPile.length} label="Draw" />
           {/* Pile with visible cards underneath */}
           <div className="flex flex-col items-center gap-1">
@@ -1386,12 +1330,12 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
       </AnimatePresence>
 
       {/* My area - highlighted when my turn or draw bonus available */}
-      <div className={`relative z-[1] shrink-0 p-2 pb-4 space-y-2 transition-all duration-300 overflow-visible ${
+      <div className={`local-table-seat relative z-[1] shrink-0 p-2 space-y-2 transition-all duration-300 overflow-visible ${
         (isMyTurn || hasDrawBonus) && isPlaying ? 'bg-yellow-500/15 ring-1 ring-yellow-400/50 ring-inset' : 'bg-black/20'
       }`}>
         {/* My Palace - centered during setup/active, hidden when empty during play */}
         {showPalace && (
-          <div className={`transition-all duration-300 overflow-visible ${palaceIsActive ? 'flex justify-center' : ''}`}>
+          <div className="flex justify-center overflow-visible">
             <PalaceDisplay
               palace={me.palace}
               isCurrentPlayer={canPlay}
@@ -1402,7 +1346,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
               onFaceDownClick={handleFaceDownPlay}
               playerName={(isMyTurn || hasDrawBonus) && isPlaying ? `⭐ ${me.name}'s Palace` : `${me.name}'s Palace`}
               statsText={formatStatsText(me.stats)}
-              centered={palaceIsActive}
+              centered
               showRotation
               playableCardIds={source === 'palace-faceup' ? playableCardIds : undefined}
               isGameOver={isFinished}
@@ -1445,14 +1389,13 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
               {getSourceStatusLabel(source, isEliminated, myPlayerId, gameState.eliminated || [])}
             </span>
           )}
-          <div className="overflow-visible w-full">
+          <div className="local-table-hand overflow-visible w-full">
             <div
-              className="grid gap-1 pt-4 pb-0.5 mx-auto"
+              className="grid justify-center gap-1 pt-4 pb-0.5 mx-auto"
               style={{
                 gridAutoFlow: 'row',
                 gridTemplateRows: useDoubleRow ? 'repeat(2, auto)' : 'auto',
-                gridTemplateColumns: `repeat(${handGridCols}, min-content)`,
-                width: 'max-content',
+                gridTemplateColumns: `repeat(${handGridCols}, minmax(0, 3.5rem))`,
               }}
             >
             {isSetup && me.setupPhase === 'select-facedown' && me.setupCards.map(card => {
@@ -1549,20 +1492,20 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
         {/* Action buttons - below hand */}
         {isPlaying && !isFinished && !isEliminated && (
-          <div className="flex gap-2 justify-center pt-1">
+          <div className="flex flex-wrap gap-2 justify-center pt-1">
             {canPlay && (
               <>
                 <button
                   onClick={handlePlay}
                   disabled={selectedCards.length === 0}
-                  className="px-4 py-1.5 bg-yellow-500 text-black rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-yellow-400 active:scale-95 transition-all"
+                  className="min-h-11 px-4 py-1.5 bg-yellow-500 text-black rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-yellow-400 active:scale-95 transition-all"
                 >
                   Play
                 </button>
                 {hasPendingCounter && gameState.pendingCounter?.type === 'drawBonus' && (
                   <button
                     onClick={handlePickup}
-                    className="px-4 py-1.5 bg-red-600 text-white rounded-lg font-bold text-sm hover:bg-red-500 active:scale-95 transition-all"
+                    className="min-h-11 px-4 py-1.5 bg-red-600 text-white rounded-lg font-bold text-sm hover:bg-red-500 active:scale-95 transition-all"
                   >
                     Pick Up
                   </button>
@@ -1571,7 +1514,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
                   <button
                     onClick={handlePickup}
                     disabled={playableCardIds.length > 0}
-                    className="px-4 py-1.5 bg-red-600 text-white rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-red-500 active:scale-95 transition-all"
+                    className="min-h-11 px-4 py-1.5 bg-red-600 text-white rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-red-500 active:scale-95 transition-all"
                   >
                     Pick Up
                   </button>
@@ -1581,7 +1524,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
             {myStealCards && (
               <button
                 onClick={handleSteal}
-                className="px-4 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-sm animate-pulse hover:bg-purple-500 active:scale-95 transition-all"
+                className="min-h-11 px-4 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-sm animate-pulse hover:bg-purple-500 active:scale-95 transition-all"
               >
                 Steal! (4 of a kind)
               </button>
@@ -1616,7 +1559,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
             <button
               onClick={handleConfirmSetup}
               disabled={selectedCards.length !== 3}
-              className="px-6 py-2 bg-yellow-500 text-black rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-yellow-400 active:scale-95 transition-all"
+              className="min-h-11 px-6 py-2 bg-yellow-500 text-black rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-yellow-400 active:scale-95 transition-all"
             >
               Confirm Selection ({selectedCards.length}/3)
             </button>
@@ -1646,48 +1589,128 @@ function PileCard({ card }: { card: Card }) {
   );
 }
 
-function OpponentView({ player, isCurrentTurn, isSetup, isEliminated, eliminated, mini, isBeforePlayer, isAfterPlayer, deferredSetup, chatEntry }: {
-  player: Player; isCurrentTurn: boolean; isSetup: boolean; isEliminated: boolean; eliminated: string[]; mini?: boolean;
-  isBeforePlayer?: boolean; isAfterPlayer?: boolean; deferredSetup?: boolean;
-  chatEntry?: { text: string; msgId: number };
+function OpponentArc({ opponents, currentPlayerId, isSetup, eliminated = [], deferredSetup, chatMessages }: {
+  opponents: Player[];
+  currentPlayerId?: string;
+  isSetup: boolean;
+  eliminated?: string[];
+  deferredSetup?: boolean;
+  chatMessages?: Record<string, ChatEntry>;
 }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [canPan, setCanPan] = useState(false);
+  const count = opponents.length;
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const measure = () => setCanPan(viewport.scrollWidth > viewport.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [count]);
+
+  const pan = (direction: number) => {
+    const viewport = viewportRef.current;
+    if (viewport) viewport.scrollBy({ left: direction * (viewport.clientWidth - 124) });
+  };
+
   return (
-    <div className={`relative flex flex-col items-center gap-1 ${isSetup ? 'px-2 py-1.5' : 'p-1.5 min-w-34'} max-w-102 rounded-lg transition-all shrink-0 ${
-      isEliminated ? 'bg-green-500/10 opacity-50' :
-      isCurrentTurn ? 'bg-yellow-500/20 ring-1 ring-yellow-400' :
-      isBeforePlayer ? 'bg-purple-500/20' :
-      isAfterPlayer ? 'bg-green-500/20' :
-      'bg-black/10'
-    }`}>
-      <div className="relative flex items-center justify-center w-full">
-        {chatEntry && (
-          <ChatBubble text={chatEntry.text} msgId={chatEntry.msgId} />
-        )}
-        <span className="text-[10px] font-bold truncate max-w-26 mb-1">
-          {player.emoji || DEFAULT_EMOJI} {player.name} {isEliminated ? '✅' : isCurrentTurn ? '⭐' : ''}
-        </span>
+    <div className="opponent-arc relative z-[2] shrink-0">
+      <div
+        ref={viewportRef}
+        className="opponent-arc-viewport"
+        role="region"
+        aria-label="Opponent seats in clockwise order"
+        tabIndex={canPan ? 0 : undefined}
+      >
+        <ol
+          className="opponent-arc-seats"
+          style={{ minWidth: `${count * 7.75 + 0.5}rem`, maxWidth: `${count * 12}rem` }}
+        >
+          {opponents.map((player, index) => {
+            // Use the reference arc's 155°–25° ellipse with even horizontal spacing for crowded seats.
+            const x = count === 1 ? 0 : 0.905 * (2 * index / (count - 1) - 1);
+            const top = 54 * (1 - Math.sqrt(1 - x * x));
+            return (
+              <li key={player.id} className="opponent-arc-position" style={{ marginTop: top }}>
+                <OpponentView
+                  player={player}
+                  isCurrentTurn={player.id === currentPlayerId}
+                  isSetup={isSetup}
+                  eliminated={eliminated}
+                  deferredSetup={deferredSetup}
+                  chatEntry={chatMessages?.[player.id]}
+                />
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+      {canPan && (
+        <div className="opponent-arc-controls">
+          <button type="button" onClick={() => pan(-1)} aria-label="Pan to earlier opponents">
+            <ChevronLeft size={18} />
+          </button>
+          <span>Pan opponents</span>
+          <button type="button" onClick={() => pan(1)} aria-label="Pan to later opponents">
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OpponentView({ player, isCurrentTurn, isSetup, eliminated, deferredSetup, chatEntry }: {
+  player: Player;
+  isCurrentTurn: boolean;
+  isSetup: boolean;
+  eliminated: string[];
+  deferredSetup?: boolean;
+  chatEntry?: ChatEntry;
+}) {
+  const isEliminated = eliminated.includes(player.id);
+  const handCount = player.hand.length;
+  const visibleBacks = Math.min(handCount, 5);
+  const stats = formatStatsText(player.stats);
+
+  return (
+    <div className="opponent-seat" aria-current={isCurrentTurn ? 'true' : undefined} data-eliminated={isEliminated}>
+      <div className="opponent-seat-name" title={player.name}>
+        {chatEntry && <ChatBubble text={chatEntry.text} msgId={chatEntry.msgId} />}
+        <span aria-hidden="true">{player.emoji || DEFAULT_EMOJI}</span>
+        <span className="truncate">{player.name}</span>
+        {isCurrentTurn && <span aria-label="Current turn">⭐</span>}
       </div>
       {isSetup ? (
-        <span className="text-[10px] text-green-300">
-          {deferredSetup ? '...' : (player.setupPhase === 'done' ? '✅ Ready' : '⏳ Setting up')}
+        <span className="text-xs">
+          {deferredSetup ? '…' : player.setupPhase === 'done' ? '✅ Ready' : '⏳ Setting up'}
         </span>
       ) : (
         <>
-          <PalaceDisplay palace={player.palace} small={!mini} mini={mini} showRotation />
-          <div className="flex items-center gap-1 flex-wrap justify-center mt-1">
-            {isEliminated ? (
-              <span className="text-[9px] text-green-300">{getRankLabel(player.id, eliminated)}</span>
-            ) : (
-              <>
-                {formatStatsText(player.stats) && (
-                  <span className="text-[9px] text-yellow-300">{formatStatsText(player.stats)}</span>
-                )}
-                <span className="bg-white/20 text-green-100 px-1.5 py-0.5 rounded-full text-[9px] font-medium">
-                  Hand: {player.hand.length}
-                </span>
-              </>
+          <div className="opponent-seat-hand">
+            {visibleBacks > 0 && (
+              <div className="opponent-hand-backs" aria-hidden="true">
+                {Array.from({ length: visibleBacks }, (_, index) => {
+                  const offset = index - (visibleBacks - 1) / 2;
+                  return (
+                    <div key={index} style={{ rotate: `${offset * 7}deg`, translate: `0 ${Math.abs(offset) * 1.5}px` }}>
+                      <PlayingCard faceDown mini disabled />
+                    </div>
+                  );
+                })}
+              </div>
             )}
+            <span className="opponent-hand-count">{isEliminated ? getRankLabel(player.id, eliminated) : `Hand: ${handCount}`}</span>
+            {stats && !isEliminated && <span className="text-[10px]">{stats}</span>}
           </div>
+          {player.palace.some(slot => slot.faceUp || slot.faceDown) && (
+            <div className="opponent-palace" aria-label={`${player.name}'s palace`} role="group">
+              <PalaceDisplay palace={player.palace} mini showRotation />
+            </div>
+          )}
         </>
       )}
     </div>
