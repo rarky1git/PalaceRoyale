@@ -10,7 +10,7 @@ AI assistant guide for the Palace Royale codebase. Read this before making any c
 
 - **Live app**: https://palace-royale.vercel.app
 - **Version**: 0.5.0
-- **Stack**: React 18 + TypeScript + Vite 6 + Tailwind CSS v4 + Supabase
+- **Stack**: React 18 + TypeScript + Vite 6 + Tailwind CSS v4 + Vercel Functions + Neon Postgres + Ably
 
 ---
 
@@ -40,12 +40,13 @@ AI assistant guide for the Palace Royale codebase. Read this before making any c
 │           ├── RejoinGamesPage.tsx # Resume disconnected games
 │           ├── HowToPlayPage.tsx   # Rules & tips accordion
 │           └── SettingsPage.tsx    # Audio, display, developer settings
-├── supabase/
-│   └── functions/server/           # Deno Edge Function (Hono HTTP server)
-│       └── index.ts                # API: /games CRUD + version-based concurrency
-├── utils/
-│   └── supabase/
-│       └── info.tsx                # Exports projectId and publicAnonKey from env vars
+├── api/
+│   ├── index.ts                    # Vercel Function: routes every /api/* request
+│   └── _lib/                       # games.ts (routes + SQL), db.ts (Neon), ably.ts (token)
+├── db/schema.sql                   # Postgres schema (also auto-created by the API)
+├── src/app/lib/
+│   ├── api.ts                      # API base URL (/api) + JSON headers
+│   └── realtime.ts                 # Ably client using /api/ably-token
 ├── styles/
 │   ├── index.css                   # Font imports + Tailwind + theme imports
 │   ├── tailwind.css                # Tailwind v4 directives + source scanning config
@@ -66,19 +67,19 @@ AI assistant guide for the Palace Royale codebase. Read this before making any c
 
 ```bash
 npm install
-cp .env.example .env.local   # Fill in Supabase credentials
-npm run dev                  # Start Vite dev server
+cp .env.example .env.local   # Fill in DATABASE_URL and ABLY_API_KEY
+npm run dev                  # Start Vite dev server (also serves /api locally)
 npm run build                # Production build → dist/
 ```
 
 ### Required Environment Variables
 
 ```
-VITE_SUPABASE_PROJECT_ID=your_supabase_project_id
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+DATABASE_URL=postgresql://...neon.tech/neondb?sslmode=require
+ABLY_API_KEY=appid.keyid:secret
 ```
 
-Both are exposed client-side via `import.meta.env`. The anon key is a public read-only Supabase key — it is safe to expose in the browser.
+Both are **server-only** (no `VITE_` prefix) and are read by the functions in `api/`. The browser never sees them: it calls `/api/*` for game data and gets short-lived Ably tokens from `/api/ably-token`.
 
 ---
 
@@ -118,7 +119,7 @@ The main game UI — handles rendering and user interaction for both robot and m
 
 ### `src/app/pages/MultiplayerGamePage.tsx`
 
-Handles online multiplayer via polling the Supabase backend. Uses optimistic concurrency (version numbers) to detect conflicts. Key patterns:
+Handles online multiplayer via polling the `/api` backend (Neon). In-game chat uses an Ably channel `chat:<code>`. Uses optimistic concurrency (version numbers) to detect conflicts. Key patterns:
 - Poll the server every ~1.5 seconds
 - On conflict (409 Stale State), re-fetch and retry
 - Palace setup is deferred and synced via `setupDoneRef`
@@ -145,27 +146,28 @@ All routes are client-side only; `vercel.json` rewrites everything to `/index.ht
 
 ## Backend API
 
-The backend is a Deno Hono Edge Function deployed on Supabase. Base URL is constructed from env vars in `utils/supabase/info.tsx`.
+The backend is a single Vercel Function (`api/index.ts`); `vercel.json` rewrites `/api/<path>` to `/api?route=<path>`. Route logic lives in `api/_lib/games.ts`. Base URL on the client comes from `src/app/lib/api.ts` (`/api`).
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | `GET` | `/health` | Health check |
+| `GET` | `/ably-token` | Ably token request for the browser (chat channels only) |
 | `POST` | `/games` | Create new game |
 | `POST` | `/games/:code/join` | Join existing game |
 | `GET` | `/games/:code` | Fetch game state |
 | `PUT` | `/games/:code` | Update game state (version-checked) |
 | `DELETE` | `/games/:code` | Delete game |
 
-**Concurrency**: The `PUT` endpoint checks `version` for optimistic locking. Returns `409` if the client's version is stale. The frontend must re-fetch on 409.
+**Concurrency**: The `PUT` endpoint checks `version` for optimistic locking, atomically in one SQL `UPDATE`. Returns `409` if the client's version is stale. The frontend must re-fetch on 409. Joins are also a single atomic `UPDATE`, so simultaneous joins get different seats.
 
-**Storage**: Single `kv_store_990c827f` table in Supabase PostgreSQL with `key TEXT PRIMARY KEY` and `value JSONB`.
+**Storage**: `games` table in Neon Postgres (`code TEXT PRIMARY KEY`, `data JSONB`, timestamps). See `db/schema.sql`; the API creates it if missing.
 
 ---
 
 ## State Management
 
 - **Global settings**: `SettingsContext` (sound, music, particles, debug) — persisted to `localStorage` under key `palace-settings`
-- **Game state**: local `useState` in each game page; multiplayer state is also synced to the Supabase backend
+- **Game state**: local `useState` in each game page; multiplayer state is also synced to the Neon-backed `/api`
 - **Player stats**: stored in `localStorage` under `palace-stats`
 - **Saved game references**: stored in `localStorage` under `palace-save-{code}`
 - **Player emoji**: stored in `localStorage` under `palace-player-emoji`
@@ -238,7 +240,7 @@ Active development branch: `claude/combine-prs-deployment-fix-RwRXX`
 - **Build command**: `npm run build` → `dist/`
 - **Output directory**: `dist/`
 - **SPA routing**: `vercel.json` rewrites all paths to `/index.html`
-- **Backend**: Supabase Edge Functions (deployed separately via Supabase CLI)
+- **Backend**: Vercel Functions in `api/`, deployed with the site. Needs `DATABASE_URL` and `ABLY_API_KEY` set in Vercel
 
 ### Critical Vercel Config
 

@@ -11,7 +11,7 @@ A web-based implementation of the **Palace** card game (also known as Scum or Sh
 ## Features
 
 - **Single-player** — play against AI bots with full Palace rule enforcement
-- **Multiplayer** — create or join a lobby with a 6-character code, real-time state sync via Supabase
+- **Multiplayer** — create or join a lobby with a 6-character code, game state stored in Neon Postgres, live chat via Ably
 - **Rejoin multiplayer** — resume a disconnected game from the home screen
 - **Full rule engine** — draw bonuses, counters, four-of-a-kind slams, eliminations, card rank 2–Ace
 - **Particle effects** — visual animations for slams, wipeouts, and sparkles
@@ -29,7 +29,8 @@ A web-based implementation of the **Palace** card game (also known as Scum or Sh
 | Components | Radix UI + MUI Icons + Lucide |
 | Routing | React Router v7 |
 | Animations | Motion (Framer Motion) |
-| Backend | Supabase (PostgreSQL + Edge Functions) |
+| Backend | Vercel Functions (`/api`) + Neon Postgres |
+| Realtime | Ably (in-game chat) |
 | Hosting | Vercel |
 
 ## Getting Started
@@ -38,10 +39,10 @@ A web-based implementation of the **Palace** card game (also known as Scum or Sh
 # Install dependencies
 npm install
 
-# Copy env template and fill in your Supabase credentials
+# Copy env template and fill in your Neon and Ably credentials
 cp .env.example .env.local
 
-# Start dev server
+# Start dev server (also serves the /api routes locally)
 npm run dev
 
 # Build for production
@@ -52,10 +53,11 @@ npm run build
 
 | Variable | Description |
 |---|---|
-| `VITE_SUPABASE_PROJECT_ID` | Your Supabase project ID |
-| `VITE_SUPABASE_ANON_KEY` | Your Supabase public anon key |
+| `DATABASE_URL` | Neon connection string (server only) |
+| `ABLY_API_KEY` | Ably API key with publish + subscribe (server only) |
+| `VITE_API_BASE_URL` | Optional. Only if the API is on another origin; defaults to `/api` |
 
-See `.env.example` for the template.
+See `.env.example` for the template. On Vercel, add `DATABASE_URL` and `ABLY_API_KEY` under Project → Settings → Environment Variables. The `games` table is created automatically on first use (schema in `db/schema.sql`).
 
 ## Update History
 
@@ -77,7 +79,8 @@ src/
 │   ├── contexts/            # SettingsContext (persistent game settings)
 │   └── pages/               # HomePage, RobotGamePage, MultiplayerGamePage,
 │                            #   LobbyPage, HowToPlayPage, SettingsPage
-supabase/
-└── functions/server/        # Deno Edge Function (Hono) — game lobby API
-utils/supabase/              # Supabase client config
+api/
+├── index.ts                 # Vercel Function: game lobby API + Ably token endpoint
+└── _lib/                    # Neon queries, game routes, Ably token helper
+db/schema.sql                # Postgres schema (auto-created by the API)
 ```

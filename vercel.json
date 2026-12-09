@@ -4,6 +4,7 @@
   "outputDirectory": "dist",
   "installCommand": "npm install",
   "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/api/:path*", "destination": "/api?route=:path*" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }

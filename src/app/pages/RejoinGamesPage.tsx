@@ -1,9 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import { ArrowLeft, Loader2 } from 'lucide-react';
-import { projectId, publicAnonKey } from '/utils/supabase/info';
+import { API } from '../lib/api';
 
-const API = `https://${projectId}.supabase.co/functions/v1/make-server-990c827f`;
 const SAVE_KEY_PREFIX = 'palace-save-';
 
 interface SavedGame {
@@ -51,9 +50,7 @@ export default function RejoinGamesPage() {
     setJoiningCode(code);
     setError('');
     try {
-      const res = await fetch(`${API}/games/${code}`, {
-        headers: { 'Authorization': `Bearer ${publicAnonKey}` },
-      });
+      const res = await fetch(`${API}/games/${code}`);
       const data = await res.json();
       if (res.ok && data.state) {
         navigate('/multiplayer', { state: { code, playerId, gameState: data.state } });

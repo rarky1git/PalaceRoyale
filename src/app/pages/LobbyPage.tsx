@@ -1,10 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { projectId, publicAnonKey } from '/utils/supabase/info';
+import { API, API_HEADERS } from '../lib/api';
 import { initGame } from '../game-engine';
 import { Copy, Check, Users, Loader2 } from 'lucide-react';
-
-const API = `https://${projectId}.supabase.co/functions/v1/make-server-990c827f`;
 
 // Default emoji palette used as fallback when a player's emoji is missing
 const DEFAULT_EMOJI_FALLBACK = '🦆';
@@ -24,10 +22,7 @@ export default function LobbyPage() {
   const [loading, setLoading] = useState(true);
   const pollRef = useRef<number>();
 
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${publicAnonKey}`,
-  };
+  const headers = API_HEADERS;
 
   useEffect(() => {
     if (action === 'create') {

@@ -555,7 +555,7 @@ All exported functions return a **new `GameState`** (immutable updates via `deep
 ## 15. State Mutation Rules
 
 1. **Never mutate state directly.** Every exported function calls `deepClone(state)` at the top.
-2. **Always increment `version`** at the end of every function that modifies state. The Supabase backend uses this for optimistic concurrency; an outdated version returns a `409`.
+2. **Always increment `version`** at the end of every function that modifies state. The backend uses this for optimistic concurrency; an outdated version returns a `409`.
 3. **Game rules live exclusively in `game-engine.ts`.** Do not replicate or re-implement any logic in UI components or page files.
 4. **`deepClone` is JSON-based** — state must remain JSON-serialisable at all times. No `Date` objects, `undefined` values, functions, or circular references.
 5. **`log` is append-only** — never splice or modify existing log entries.

@@ -1,17 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { createClient, RealtimeChannel } from '@supabase/supabase-js';
-import { projectId, publicAnonKey } from '/utils/supabase/info';
+import type * as Ably from 'ably';
+import { API, API_HEADERS } from '../lib/api';
+import { createRealtimeClient } from '../lib/realtime';
 import { GameState, cardDisplay } from '../game-engine';
 import { GameBoard, ChatEntry } from '../components/GameBoard';
 import { HowToPlayModal } from '../components/HowToPlayModal';
 import { HelpCircle } from 'lucide-react';
 
-const API = `https://${projectId}.supabase.co/functions/v1/make-server-990c827f`;
 const SAVE_KEY_PREFIX = 'palace-save-';
-
-// Supabase client — used only for Realtime broadcast (chat)
-const supabase = createClient(`https://${projectId}.supabase.co`, publicAnonKey);
 
 /**
  * Merge the local player's completed palace setup into the latest server state.
@@ -57,7 +54,7 @@ export default function MultiplayerGamePage() {
   const [syncError, setSyncError] = useState('');
   const [showHelp, setShowHelp] = useState(false);
   const [chatMessages, setChatMessages] = useState<Record<string, ChatEntry>>({});
-  const chatChannelRef = useRef<RealtimeChannel | null>(null);
+  const chatChannelRef = useRef<Ably.RealtimeChannel | null>(null);
   const pollRef = useRef<number>();
   const versionRef = useRef(initialState?.version || 0);
   // Track whether local player has finished setup (face-down + face-up selected)
@@ -67,10 +64,7 @@ export default function MultiplayerGamePage() {
   // Hold deferred local setup state for retry until merge succeeds
   const pendingSetupStateRef = useRef<GameState | null>(null);
 
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${publicAnonKey}`,
-  };
+  const headers = API_HEADERS;
 
   // Cache save key to device on init so player can reconnect
   useEffect(() => {
@@ -81,40 +75,37 @@ export default function MultiplayerGamePage() {
     }
   }, [code, playerId]);
 
-  // Supabase Realtime broadcast channel for in-game chat
+  // Ably Realtime channel for in-game chat
   useEffect(() => {
     if (!code || !playerId) return;
 
-    const channel = supabase.channel(`chat:${code}`, {
-      config: { broadcast: { self: true } },
-    });
+    const realtime = createRealtimeClient();
+    const channel = realtime.channels.get(`chat:${code}`);
 
-    channel.on('broadcast', { event: 'chat' }, (payload) => {
-      const { senderId, text } = payload.payload as { senderId: string; text: string };
+    channel.subscribe('chat', (message) => {
+      const { senderId, text } = (message.data ?? {}) as { senderId?: string; text?: string };
       if (!senderId || !text) return;
       setChatMessages(prev => ({
         ...prev,
         [senderId]: { text, msgId: (prev[senderId]?.msgId ?? 0) + 1 },
       }));
-    });
+    }).catch((e) => console.log('Chat subscribe error:', e));
 
-    channel.subscribe();
     chatChannelRef.current = channel;
 
     return () => {
-      channel.unsubscribe();
       chatChannelRef.current = null;
+      channel.unsubscribe();
+      realtime.close();
     };
   }, [code, playerId]);
 
   const handleSendChat = useCallback((text: string) => {
     const trimmed = text.slice(0, 45);
     if (!trimmed || !chatChannelRef.current) return;
-    chatChannelRef.current.send({
-      type: 'broadcast',
-      event: 'chat',
-      payload: { senderId: playerId, text: trimmed },
-    });
+    chatChannelRef.current
+      .publish('chat', { senderId: playerId, text: trimmed })
+      .catch((e) => console.log('Chat send error:', e));
   }, [playerId]);
 
   // Check if local player has finished setup
