@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useState } from 'react';
 import { X, ChevronDown, ChevronUp } from 'lucide-react';
 
@@ -170,7 +171,7 @@ function AccordionItem({ section }: { section: Section }) {
 }
 
 export function HowToPlayModal({ onClose }: { onClose: () => void }) {
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm" onClick={onClose}>
       <div
         className="w-full max-w-sm max-h-[80vh] bg-gradient-to-b from-green-900 to-green-800 rounded-2xl border border-white/20 shadow-2xl flex flex-col overflow-hidden"
@@ -187,5 +188,5 @@ export function HowToPlayModal({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
-  );
+  , document.body);
 }

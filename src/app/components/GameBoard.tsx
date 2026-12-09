@@ -784,41 +784,6 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
       data-dragging={dragState !== 'idle' ? 'true' : undefined}
     >
       <div className="table-content">
-      {/* Tutorial overlay — shown during guided tutorial mode */}
-      {tutorialMode && tutorialStep > 0 && (
-        <TutorialOverlay
-          step={tutorialStep}
-          totalSteps={totalTutorialSteps}
-          onNext={handleTutorialNext}
-          onSkip={handleTutorialSkip}
-        />
-      )}
-
-      {/* Debug overlay */}
-      {settings.debugMode && (
-        <div className="absolute top-0 right-0 z-50 bg-black/80 text-green-300 text-[9px] font-mono p-2 max-w-48 pointer-events-none">
-          <div className="font-bold text-yellow-400 mb-1">DEBUG</div>
-          <div>v{gameState.version}</div>
-          <div>phase: {gameState.phase}</div>
-          <div>turn: {gameState.players[gameState.currentPlayerIndex]?.name}</div>
-          <div>pile: {gameState.pickupPile.length}</div>
-          <div>draw: {gameState.drawPile.length}</div>
-          <div>discard: {gameState.discardPile.length}</div>
-          {gameState.waitingForBonus && <div>bonus: {gameState.waitingForBonus.type}</div>}
-          {gameState.pendingCounter && <div>counter: {gameState.pendingCounter.type}</div>}
-          {gameState.drawBonus && <div>drawBonus: {gameState.drawBonus.playerId}</div>}
-          {(gameState.eliminated || []).length > 0 && (
-            <div>elim: {(gameState.eliminated || []).length}</div>
-          )}
-        </div>
-      )}
-
-      {/* Help modal */}
-      {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
-
-      {/* Settings modal */}
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
-
       {/* Chat View — floating opponent overlay */}
       {isPlaying && chatMode && chatOpponent && (
         <div
@@ -1261,6 +1226,42 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         toolsEl={toolsEl}
       />
       <EffectsLayer ref={fxRef} enabled={fxOn} light={settings.lightEffects} />
+      {/* Overlays sit above the hand, the pile flights and the effects. */}
+      {/* Tutorial overlay — shown during guided tutorial mode */}
+      {tutorialMode && tutorialStep > 0 && (
+        <TutorialOverlay
+          step={tutorialStep}
+          totalSteps={totalTutorialSteps}
+          onNext={handleTutorialNext}
+          onSkip={handleTutorialSkip}
+        />
+      )}
+
+      {/* Debug overlay */}
+      {settings.debugMode && (
+        <div className="absolute top-0 right-0 z-50 bg-black/80 text-green-300 text-[9px] font-mono p-2 max-w-48 pointer-events-none">
+          <div className="font-bold text-yellow-400 mb-1">DEBUG</div>
+          <div>v{gameState.version}</div>
+          <div>phase: {gameState.phase}</div>
+          <div>turn: {gameState.players[gameState.currentPlayerIndex]?.name}</div>
+          <div>pile: {gameState.pickupPile.length}</div>
+          <div>draw: {gameState.drawPile.length}</div>
+          <div>discard: {gameState.discardPile.length}</div>
+          {gameState.waitingForBonus && <div>bonus: {gameState.waitingForBonus.type}</div>}
+          {gameState.pendingCounter && <div>counter: {gameState.pendingCounter.type}</div>}
+          {gameState.drawBonus && <div>drawBonus: {gameState.drawBonus.playerId}</div>}
+          {(gameState.eliminated || []).length > 0 && (
+            <div>elim: {(gameState.eliminated || []).length}</div>
+          )}
+        </div>
+      )}
+
+      {/* Help modal */}
+      {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
+
+      {/* Settings modal */}
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+
       <div className="sr-only-live" aria-live="polite">{liveText}</div>
     </div>
     </MotionConfig>
