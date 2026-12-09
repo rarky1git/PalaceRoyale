@@ -10,7 +10,7 @@ AI assistant guide for the Palace Royale codebase. Read this before making any c
 
 - **Live app**: https://palace-royale.vercel.app
 - **Version**: 0.5.0
-- **Stack**: React 18 + TypeScript + Vite 6 + Tailwind CSS v4 + Vercel Functions + Neon Postgres + Ably
+- **Stack**: React 18 + TypeScript + Vite 6 + Tailwind CSS v4 + Vercel Functions + Neon Postgres + Neon Realtime (Ably fallback)
 
 ---
 
@@ -42,11 +42,11 @@ AI assistant guide for the Palace Royale codebase. Read this before making any c
 │           └── SettingsPage.tsx    # Audio, display, developer settings
 ├── api/
 │   ├── index.ts                    # Vercel Function: routes every /api/* request
-│   └── _lib/                       # games.ts (routes + SQL), db.ts (Neon), ably.ts (token)
+│   └── _lib/                       # games.ts (routes + SQL), db.ts (Neon), neon-realtime.ts (sealed chat query), ably.ts (token)
 ├── db/schema.sql                   # Postgres schema (also auto-created by the API)
 ├── src/app/lib/
 │   ├── api.ts                      # API base URL (/api) + JSON headers
-│   └── realtime.ts                 # Ably client using /api/ably-token
+│   └── chat.ts                     # Chat transport: Neon Realtime (default) or Ably
 ├── styles/
 │   ├── index.css                   # Font imports + Tailwind + theme imports
 │   ├── tailwind.css                # Tailwind v4 directives + source scanning config
@@ -76,10 +76,12 @@ npm run build                # Production build → dist/
 
 ```
 DATABASE_URL=postgresql://...neon.tech/neondb?sslmode=require
-ABLY_API_KEY=appid.keyid:secret
+NEON_REALTIME_URL=wss://...
+NEON_REALTIME_SECRET=...
+# VITE_REALTIME_PROVIDER=ably   # optional fallback, then also ABLY_API_KEY
 ```
 
-Both are **server-only** (no `VITE_` prefix) and are read by the functions in `api/`. The browser never sees them: it calls `/api/*` for game data and gets short-lived Ably tokens from `/api/ably-token`.
+These are **server-only** (no `VITE_` prefix) and are read by the functions in `api/`. The browser calls `/api/*` for game data. For chat it gets a short-lived sealed Neon Realtime query (60 s, renewed automatically) from `/api/games/:code/chat/live`, or with the Ably fallback, Ably tokens from `/api/ably-token`. Neon Realtime only accepts browser origins listed in its allowed origins setting.
 
 ---
 
@@ -119,7 +121,7 @@ The main game UI — handles rendering and user interaction for both robot and m
 
 ### `src/app/pages/MultiplayerGamePage.tsx`
 
-Handles online multiplayer via polling the `/api` backend (Neon). In-game chat uses an Ably channel `chat:<code>`. Uses optimistic concurrency (version numbers) to detect conflicts. Key patterns:
+Handles online multiplayer via polling the `/api` backend (Neon). In-game chat goes through `src/app/lib/chat.ts`: by default a message is POSTed to `/api/games/:code/chat` (stored in `game_chat`, latest line per player with a `seq` counter) and Neon Realtime pushes the change to every player. Set `VITE_REALTIME_PROVIDER=ably` to use an Ably channel `chat:<code>` instead. Uses optimistic concurrency (version numbers) to detect conflicts. Key patterns:
 - Poll the server every ~1.5 seconds
 - On conflict (409 Stale State), re-fetch and retry
 - Palace setup is deferred and synced via `setupDoneRef`
@@ -151,7 +153,9 @@ The backend is a single Vercel Function (`api/index.ts`); `vercel.json` rewrites
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | `GET` | `/health` | Health check |
-| `GET` | `/ably-token` | Ably token request for the browser (chat channels only) |
+| `POST` | `/games/:code/chat` | Send a chat line (`{ senderId, text }`) |
+| `POST` | `/games/:code/chat/live` | Sealed Neon Realtime query + endpoint URL for this game's chat |
+| `GET` | `/ably-token` | Ably token request (only for the Ably fallback) |
 | `POST` | `/games` | Create new game |
 | `POST` | `/games/:code/join` | Join existing game |
 | `GET` | `/games/:code` | Fetch game state |
@@ -160,7 +164,7 @@ The backend is a single Vercel Function (`api/index.ts`); `vercel.json` rewrites
 
 **Concurrency**: The `PUT` endpoint checks `version` for optimistic locking, atomically in one SQL `UPDATE`. Returns `409` if the client's version is stale. The frontend must re-fetch on 409. Joins are also a single atomic `UPDATE`, so simultaneous joins get different seats.
 
-**Storage**: `games` table in Neon Postgres (`code TEXT PRIMARY KEY`, `data JSONB`, timestamps). See `db/schema.sql`; the API creates it if missing.
+**Storage**: `games` table in Neon Postgres (`code TEXT PRIMARY KEY`, `data JSONB`, timestamps). Chat lives in `game_chat`. See `db/schema.sql`; the API creates both tables if missing.
 
 ---
 
@@ -240,7 +244,7 @@ Active development branch: `claude/combine-prs-deployment-fix-RwRXX`
 - **Build command**: `npm run build` → `dist/`
 - **Output directory**: `dist/`
 - **SPA routing**: `vercel.json` rewrites all paths to `/index.html`
-- **Backend**: Vercel Functions in `api/`, deployed with the site. Needs `DATABASE_URL` and `ABLY_API_KEY` set in Vercel
+- **Backend**: Vercel Functions in `api/`, deployed with the site. Needs `DATABASE_URL`, `NEON_REALTIME_URL` and `NEON_REALTIME_SECRET` set in Vercel
 
 ### Critical Vercel Config
 

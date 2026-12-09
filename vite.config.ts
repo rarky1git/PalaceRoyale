@@ -52,10 +52,10 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 }
 
 export default defineConfig(({ mode }) => {
-  // Make server-only variables (DATABASE_URL, ABLY_API_KEY) from .env.local
+  // Make server-only variables (DATABASE_URL, NEON_REALTIME_*, ABLY_API_KEY) from .env.local
   // available to the local API. They are not exposed to the browser.
   const env = loadEnv(mode, process.cwd(), '');
-  for (const key of ['DATABASE_URL', 'ABLY_API_KEY']) {
+  for (const key of ['DATABASE_URL', 'NEON_REALTIME_URL', 'NEON_REALTIME_SECRET', 'NEON_REALTIME_DB', 'ABLY_API_KEY']) {
     if (env[key] && !process.env[key]) process.env[key] = env[key];
   }
 

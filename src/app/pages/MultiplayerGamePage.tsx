@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import type * as Ably from 'ably';
 import { API, API_HEADERS } from '../lib/api';
-import { createRealtimeClient } from '../lib/realtime';
+import { connectChat, type ChatConnection } from '../lib/chat';
 import { GameState, cardDisplay } from '../game-engine';
 import { GameBoard, ChatEntry } from '../components/GameBoard';
 import { HowToPlayModal } from '../components/HowToPlayModal';
@@ -54,7 +53,7 @@ export default function MultiplayerGamePage() {
   const [syncError, setSyncError] = useState('');
   const [showHelp, setShowHelp] = useState(false);
   const [chatMessages, setChatMessages] = useState<Record<string, ChatEntry>>({});
-  const chatChannelRef = useRef<Ably.RealtimeChannel | null>(null);
+  const chatRef = useRef<ChatConnection | null>(null);
   const pollRef = useRef<number>();
   const versionRef = useRef(initialState?.version || 0);
   // Track whether local player has finished setup (face-down + face-up selected)
@@ -75,37 +74,28 @@ export default function MultiplayerGamePage() {
     }
   }, [code, playerId]);
 
-  // Ably Realtime channel for in-game chat
+  // In-game chat (Neon Realtime by default, Ably as a fallback; see lib/chat.ts)
   useEffect(() => {
     if (!code || !playerId) return;
 
-    const realtime = createRealtimeClient();
-    const channel = realtime.channels.get(`chat:${code}`);
-
-    channel.subscribe('chat', (message) => {
-      const { senderId, text } = (message.data ?? {}) as { senderId?: string; text?: string };
-      if (!senderId || !text) return;
+    const chat = connectChat(code, (senderId, text) => {
       setChatMessages(prev => ({
         ...prev,
         [senderId]: { text, msgId: (prev[senderId]?.msgId ?? 0) + 1 },
       }));
-    }).catch((e) => console.log('Chat subscribe error:', e));
-
-    chatChannelRef.current = channel;
+    });
+    chatRef.current = chat;
 
     return () => {
-      chatChannelRef.current = null;
-      channel.unsubscribe();
-      realtime.close();
+      chatRef.current = null;
+      chat.close();
     };
   }, [code, playerId]);
 
   const handleSendChat = useCallback((text: string) => {
     const trimmed = text.slice(0, 45);
-    if (!trimmed || !chatChannelRef.current) return;
-    chatChannelRef.current
-      .publish('chat', { senderId: playerId, text: trimmed })
-      .catch((e) => console.log('Chat send error:', e));
+    if (!trimmed || !chatRef.current) return;
+    chatRef.current.send(playerId, trimmed);
   }, [playerId]);
 
   // Check if local player has finished setup

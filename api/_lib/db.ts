@@ -14,6 +14,16 @@ const SCHEMA_SQL = [
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE INDEX IF NOT EXISTS games_updated_at_idx ON games (updated_at)`,
+  // Latest chat line per player per game. Neon Realtime streams this table
+  // to the browser; seq goes up by one on every message so repeats still show.
+  `CREATE TABLE IF NOT EXISTS game_chat (
+    game_code  TEXT NOT NULL,
+    sender_id  TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    seq        INTEGER NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (game_code, sender_id)
+  )`,
 ];
 
 let cachedQuery: QueryFn | null = null;

@@ -1,4 +1,5 @@
 import { ensureSchema, type QueryFn } from './db.js';
+import type { ChatLiveQuery } from './neon-realtime.js';
 
 /**
  * Game API, ported from the old Supabase Edge Function
@@ -202,9 +203,59 @@ async function updateGameState(query: QueryFn, code: string, request: Request): 
 async function deleteGame(query: QueryFn, code: string): Promise<Response> {
   try {
     await query('DELETE FROM games WHERE code = $1', [code]);
+    await query('DELETE FROM game_chat WHERE game_code = $1', [code]);
     return json({ success: true });
   } catch (e) {
     return json({ error: `Failed to delete: ${errorMessage(e)}` }, 500);
+  }
+}
+
+const MAX_CHAT_LENGTH = 45;
+
+/** Saves a chat line. Neon Realtime then pushes it to everyone in the game. */
+async function sendChat(query: QueryFn, code: string, request: Request): Promise<Response> {
+  try {
+    const body = await readJson(request);
+    const senderId = typeof body?.senderId === 'string' ? body.senderId : '';
+    const text = typeof body?.text === 'string' ? body.text.slice(0, MAX_CHAT_LENGTH) : '';
+    if (!senderId || !text) return json({ error: 'senderId and text required' }, 400);
+
+    const gameData = await getGame(query, code);
+    if (!gameData) return json({ error: 'Game not found' }, 404);
+    if (!gameData.players.some(p => p.id === senderId)) {
+      return json({ error: 'Not a player in this game' }, 403);
+    }
+
+    await query(
+      `INSERT INTO game_chat (game_code, sender_id, text) VALUES ($1, $2, $3)
+       ON CONFLICT (game_code, sender_id)
+       DO UPDATE SET text = EXCLUDED.text, seq = game_chat.seq + 1, updated_at = now()`,
+      [code, senderId, text],
+    );
+    return json({ success: true });
+  } catch (e) {
+    console.log(`Error sending chat: ${errorMessage(e)}`);
+    return json({ error: `Failed to send chat: ${errorMessage(e)}` }, 500);
+  }
+}
+
+/** Returns a sealed Neon Realtime query for this game's chat. */
+async function chatLive(
+  query: QueryFn,
+  code: string,
+  seal: (code: string) => Promise<ChatLiveQuery>,
+): Promise<Response> {
+  try {
+    const gameData = await getGame(query, code);
+    if (!gameData) return json({ error: 'Game not found' }, 404);
+    const live = await seal(code);
+    return new Response(JSON.stringify(live), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store', ...CORS_HEADERS },
+    });
+  } catch (e) {
+    console.log(`Error sealing chat query: ${errorMessage(e)}`);
+    return json({ error: `Live chat unavailable: ${errorMessage(e)}` }, 500);
   }
 }
 
@@ -222,6 +273,8 @@ export interface ApiDeps {
   query: QueryFn;
   /** Handles GET /ably-token. Injected so tests can run without Ably. */
   ablyToken?: (request: Request) => Promise<Response>;
+  /** Seals the Neon Realtime chat query. Injected so tests can run without Neon. */
+  sealChatQuery?: (code: string) => Promise<ChatLiveQuery>;
 }
 
 /**
@@ -259,6 +312,13 @@ export async function handleApi(request: Request, route: string, deps: ApiDeps):
     }
     if (parts.length === 3 && parts[2] === 'join' && method === 'POST') {
       return joinGame(deps.query, parts[1], request);
+    }
+    if (parts.length === 3 && parts[2] === 'chat' && method === 'POST') {
+      return sendChat(deps.query, parts[1], request);
+    }
+    if (parts.length === 4 && parts[2] === 'chat' && parts[3] === 'live' && deps.sealChatQuery) {
+      // POST, as Neon's docs suggest for handing out a sealed query; GET also works.
+      if (method === 'POST' || method === 'GET') return chatLive(deps.query, parts[1], deps.sealChatQuery);
     }
   }
 

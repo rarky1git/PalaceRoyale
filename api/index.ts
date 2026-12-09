@@ -1,6 +1,7 @@
 import { handleApi } from './_lib/games.js';
 import { getNeonQuery, type QueryFn } from './_lib/db.js';
 import { ablyTokenHandler } from './_lib/ably.js';
+import { sealChatQuery } from './_lib/neon-realtime.js';
 
 /**
  * Single Vercel Function for the whole API.
@@ -15,6 +16,10 @@ export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const route = url.searchParams.get('route') ?? url.pathname;
-    return handleApi(request, route, { query: lazyQuery, ablyToken: ablyTokenHandler });
+    return handleApi(request, route, {
+      query: lazyQuery,
+      ablyToken: ablyTokenHandler,
+      sealChatQuery,
+    });
   },
 };
