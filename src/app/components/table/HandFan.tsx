@@ -88,6 +88,9 @@ export function HandFan({
   const [rootSize, setRootSize] = useState({ w: 0, h: 0 });
   const [zone, setZone] = useState<Rect | null>(null);
   const [slotPoints, setSlotPoints] = useState<Record<string, { x: number; y: number }>>({});
+  const rootSizeRef = useRef(rootSize);
+  const zoneStateRef = useRef<Rect | null>(null);
+  const slotKeyRef = useRef('{}');
   const [scrollX, setScrollX] = useState(0);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [invalidId, setInvalidId] = useState<string | null>(null);
@@ -130,8 +133,13 @@ export function HandFan({
     const r = root.getBoundingClientRect();
     const zr = z.getBoundingClientRect();
     const next = { left: zr.left - r.left, top: zr.top - r.top, width: zr.width, height: zr.height };
-    setRootSize(prev => (prev.w === r.width && prev.h === r.height ? prev : { w: r.width, h: r.height }));
-    setZone(prev => (prev && Math.abs(prev.left - next.left) < 0.5 && Math.abs(prev.top - next.top) < 0.5 && prev.width === next.width && prev.height === next.height ? prev : next));
+    // Compare with the last value we set (not React's queued state) so an unchanged size never schedules a render.
+    const rs = rootSizeRef.current;
+    if (rs.w !== r.width || rs.h !== r.height) { rootSizeRef.current = { w: r.width, h: r.height }; setRootSize(rootSizeRef.current); }
+    const pz = zoneStateRef.current;
+    if (!pz || Math.abs(pz.left - next.left) >= 0.5 || Math.abs(pz.top - next.top) >= 0.5 || Math.abs(pz.width - next.width) >= 0.5 || Math.abs(pz.height - next.height) >= 0.5) {
+      zoneStateRef.current = next; setZone(next);
+    }
     if (setupSlotAnchors?.length) {
       const pts: Record<string, { x: number; y: number }> = {};
       for (const a of setupSlotAnchors) {
@@ -140,7 +148,8 @@ export function HandFan({
         const er = el.getBoundingClientRect();
         pts[a] = { x: er.left - r.left + er.width / 2, y: er.top - r.top + er.height / 2 };
       }
-      setSlotPoints(prev => (JSON.stringify(prev) === JSON.stringify(pts) ? prev : pts));
+      const key = JSON.stringify(pts);
+      if (key !== slotKeyRef.current) { slotKeyRef.current = key; setSlotPoints(pts); }
     }
   }, [rootRef, zoneRef, setupSlotAnchors]);
 
