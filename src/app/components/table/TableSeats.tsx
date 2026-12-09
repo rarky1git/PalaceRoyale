@@ -56,10 +56,18 @@ export function OpponentArc({ opponents, currentPlayerId, thinkingId, isSetup, e
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const measure = () => setCanPan(viewport.scrollWidth > viewport.clientWidth + 2);
+    // Compare layout widths (transforms like the active seat's lift don't count), against the content box.
+    const measure = () => {
+      const seats = viewport.firstElementChild as HTMLElement | null;
+      if (!seats) return;
+      const cs = getComputedStyle(viewport);
+      const inner = viewport.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      setCanPan(seats.offsetWidth > inner + 2);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
     return () => observer.disconnect();
   }, [count]);
 
@@ -73,6 +81,7 @@ export function OpponentArc({ opponents, currentPlayerId, thinkingId, isSetup, e
       <div
         ref={viewportRef}
         className="opponent-arc-viewport"
+        data-pan={canPan ? 'true' : undefined}
         role="region"
         aria-label="Opponents around the table, in turn order"
         tabIndex={canPan ? 0 : undefined}

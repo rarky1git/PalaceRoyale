@@ -249,7 +249,13 @@ export const EffectsLayer = forwardRef<EffectsApi, Props>(function EffectsLayer(
     ring(at, tone = 'gold') { addDom({ type: 'ring', at, tone }); },
     seal(at, emoji) { addDom({ type: 'seal', at, emoji }); },
     emoji(at, emoji, style, opts) { addDom({ type: 'emoji', at, emoji, style, dx: opts?.dx, rot: opts?.rot }); },
-    caption(at, text, tone = 'gold') { addDom({ type: 'caption', at, text, tone }, true); },
+    caption(at, text, tone = 'gold') {
+      // Keep the plate on the table: captions near a side seat would otherwise hang off the edge.
+      const w = canvasRef.current?.clientWidth ?? 0;
+      const half = Math.min(110, w / 2);
+      const x = w > 0 ? Math.min(Math.max(at.x, half), w - half) : at.x;
+      addDom({ type: 'caption', at: { x, y: at.y }, text, tone }, true);
+    },
     loop(at) { addDom({ type: 'loop', at }); },
     streak(from, to) { addDom({ type: 'streak', from, to }); },
     sticker(from, to, emoji) { addDom({ type: 'sticker', from, to, emoji, rot: rnd(-18, 18) }, true); },
@@ -319,7 +325,7 @@ function DomEffect({ fx, reduced }: { fx: DomFx; reduced: boolean }) {
         <motion.div
           className="fx-abs fx-caption"
           data-tone={fx.tone}
-          style={{ left: fx.at.x, top: fx.at.y }}
+          style={{ left: fx.at.x, top: fx.at.y, x: '-50%' }}
           initial={{ opacity: 0, y: 12, scale: 0.85 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -10, transition: { duration: 0.3 } }}

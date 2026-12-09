@@ -304,6 +304,12 @@ export function HandFan({
   };
 
   const tidy = () => { setLayout(prev => ({ order: prev.order, loose: {} })); sound('shuffle'); };
+  // Sort only shows when the cards in your fan are out of rank order.
+  const needsSort = !faceDown && order.length > 1 && order.some((id, i) => {
+    if (i === 0) return false;
+    const a = cardById.get(order[i - 1]); const b = cardById.get(id);
+    return !!a && !!b && byRank(a, b) > 0;
+  });
   const sortHand = () => {
     setLayout(prev => ({ order: [...order].sort((a, b) => byRank(cardById.get(a)!, cardById.get(b)!)), loose: prev.loose }));
     sound('shuffle');
@@ -435,11 +441,13 @@ export function HandFan({
           <ChevronRight size={18} />
         </button>
       )}
-      {toolsEl && mode === 'play' && cards.length > 1 && createPortal(
+      {toolsEl && mode === 'play' && (needsSort || looseCount > 0) && createPortal(
         <div className="hand-tools">
-          <button type="button" className="hand-tool" onClick={sortHand} title="Sort by rank">
-            <ArrowDownWideNarrow size={13} /> Sort
-          </button>
+          {needsSort && (
+            <button type="button" className="hand-tool" onClick={sortHand} title="Sort by rank">
+              <ArrowDownWideNarrow size={13} /> Sort
+            </button>
+          )}
           {looseCount > 0 && (
             <button type="button" className="hand-tool" onClick={tidy} title="Bring loose cards back to your hand (T)">
               <Hand size={13} /> Tidy up ({looseCount})

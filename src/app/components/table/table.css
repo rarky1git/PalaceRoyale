@@ -195,8 +195,9 @@
   border: 1px solid rgba(160, 120, 50, 0.55);
   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.6);
 }
-.pc-court-letter { font-size: calc(var(--cw) * 0.38); font-weight: 700; line-height: 0.9; }
-.pc-court-suit { font-size: calc(var(--cw) * 0.22); line-height: 1; }
+.pc-center:has(.pc-court) { inset: 13% 19%; }
+.pc-court { overflow: hidden; }
+.pc-court-art { display: block; width: 100%; height: 100%; }
 
 /* Card back: deep velvet with a gold lattice and a crowned crest (T3). */
 .pc--back {
@@ -558,9 +559,16 @@ button.pc { cursor: default; }
   max-width: 70rem;
   margin-inline: auto;
 }
+/* The row only scrolls when the seats don't fit. A scrolling box clips on every side,
+   so it gets extra room for the active seat's lift, tilt and spotlight. */
 .opponent-arc-viewport {
+  overflow: visible;
+}
+.opponent-arc-viewport[data-pan='true'] {
   overflow-x: auto;
-  overflow-y: visible;
+  overflow-y: hidden;
+  padding: 0.5rem 1rem 2.25rem;
+  margin-bottom: -2rem;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
   scrollbar-color: #b9a178 transparent;
@@ -740,7 +748,6 @@ button.pc { cursor: default; }
 }
 .fx-emoji { font-size: 34px; line-height: 1; margin: -17px 0 0 -17px; filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.5)); }
 .fx-caption {
-  margin-left: -50%;
   white-space: nowrap;
   padding: 0.3rem 0.8rem;
   border-radius: 8px;
