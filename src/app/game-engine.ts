@@ -852,12 +852,35 @@ export function playBonusAction(state: GameState, playerId: string, cardIds: str
   return s;
 }
 
+/** Cards this player could legally play right now, whatever kind of turn it is. */
+export function getLegalPlays(state: GameState, playerId: string): Card[] {
+  if (state.pendingCounter) return getCounterPlayableCards(state, playerId);
+  if (state.waitingForBonus) return getBonusPlayableCards(state, playerId);
+  return getPlayableCards(state, playerId);
+}
+
+/**
+ * Why this player can't pick up the pile right now, or null if they can.
+ * You may only pick up when the pile has cards and you have no legal play.
+ */
+export function pickupBlockedReason(state: GameState, playerId: string): string | null {
+  const pIdx = state.players.findIndex(p => p.id === playerId);
+  if (pIdx !== state.currentPlayerIndex) return 'Not your turn';
+  if (state.pickupPile.length === 0) return 'The pile is empty, so there is nothing to pick up';
+  if (state.drawBonus?.playerId === playerId && !state.pendingCounter) return 'Play your bonus cards or skip';
+  if (getLegalPlays(state, playerId).length > 0) return "You have a card you can play, so you can't pick up the pile";
+  return null;
+}
+
+export function canPickUpPile(state: GameState, playerId: string): boolean {
+  return pickupBlockedReason(state, playerId) === null;
+}
+
 export function pickupPile(state: GameState, playerId: string): GameState {
+  const blocked = pickupBlockedReason(state, playerId);
+  if (blocked) throw new Error(blocked);
   const s = deepClone(state);
   const player = s.players.find(p => p.id === playerId)!;
-  const pIdx = s.players.findIndex(p => p.id === playerId);
-
-  if (pIdx !== s.currentPlayerIndex) throw new Error('Not your turn');
 
   player.hand = [...player.hand, ...s.pickupPile];
   s.log.push(`${player.name} picks up the pile (${s.pickupPile.length} cards).`);
@@ -1273,7 +1296,9 @@ export function aiHandleCounter(state: GameState, profile?: BotProfile): GameSta
     const notWastingSpecial = profile?.saveSpecials === false || (lowestRank !== 2 && lowestRank !== 10);
     const shouldCounter = notWastingSpecial && Math.random() < (profile?.counterChance ?? 0.5);
 
-    if (shouldCounter) {
+    // Picking up isn't allowed while you have a legal play, so a robot that would rather not
+    // counter still has to play its lowest card.
+    if (shouldCounter || !canPickUpPile(s, player.id)) {
       // Play all cards of the chosen rank
       const counterCards = sorted.filter(c => c.rank === lowestRank);
       try {
@@ -1324,6 +1349,12 @@ export function aiSetup(state: GameState, playerId: string, profile?: BotProfile
 export function aiPlayTurn(state: GameState, profile?: BotProfile): GameState {
   let s = deepClone(state);
   const player = s.players[s.currentPlayerIndex];
+
+  // A bonus turn handed over before this turn started (stealing with four of a kind):
+  // play the bonus, don't treat it as a normal turn.
+  if (s.waitingForBonus || (s.drawBonus?.playerId === player.id && !s.pendingCounter)) {
+    return aiFinishBonuses(s, player.id, profile);
+  }
 
   // Check if AI can steal for any other player
   // (Only relevant if it's not their turn - but this is called on their turn)
@@ -1390,17 +1421,25 @@ export function aiPlayTurn(state: GameState, profile?: BotProfile): GameState {
     }
   }
 
+  return aiFinishBonuses(s, player.id, profile);
+}
+
+/** Robots: play out any bonus action and draw bonus that is waiting on them. */
+function aiFinishBonuses(state: GameState, playerId: string, profile?: BotProfile): GameState {
+  let s = state;
+  const player = s.players.find(p => p.id === playerId)!;
   // Handle bonus actions
   while (s.waitingForBonus) {
     const bp = s.players[s.currentPlayerIndex];
     const bonusPlayable = getBonusPlayableCards(s, bp.id);
 
     if (bonusPlayable.length === 0) {
-      // Pick up
+      // Nothing to play: pick up whatever is there (an empty pile just passes).
+      const n = s.pickupPile.length;
       bp.hand = [...bp.hand, ...s.pickupPile];
       s.pickupPile = [];
       s.waitingForBonus = null;
-      s.log.push(`${bp.name} has no bonus action. Picks up pile.`);
+      s.log.push(n > 0 ? `${bp.name} has no bonus action. Picks up pile.` : `${bp.name} has no bonus action.`);
       advanceTurn(s);
       s.version++;
       return s;

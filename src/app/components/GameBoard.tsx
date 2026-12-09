@@ -11,7 +11,7 @@ import {
   playDrawBonus, skipDrawBonus,
   playCounter, getCounterPlayableCards, aiHandleCounter,
   selectFaceDownCards, selectFaceUpCards,
-  aiSetup, aiPlayTurn, checkAISteal,
+  aiSetup, aiPlayTurn, checkAISteal, canPickUpPile,
   deepClone,
   setPlayerEmoji, nudgeCurrentPlayer,
   setPlayerStats, computeGameRankings,
@@ -606,6 +606,9 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
   const handlePlay = () => { playIds(selectedCards); };
 
+  // Picking up is only allowed when the pile has cards and you have no legal play.
+  const canPickUp = isPlaying && canPickUpPile(gameState, myPlayerId);
+
   const handlePickup = () => {
     try {
       const newState = pickupPile(gameState, myPlayerId);
@@ -1147,7 +1150,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
                 >
                   {selectedCards.length > 1 ? `Play ${selectedCards.length}` : 'Play'}
                 </button>
-                {hasPendingCounter && gameState.pendingCounter?.type === 'drawBonus' && (
+                {hasPendingCounter && gameState.pendingCounter?.type === 'drawBonus' && canPickUp && (
                   <button onClick={handlePickup} className="table-action table-action--red">
                     Pick up {gameState.pickupPile.length}
                   </button>
@@ -1157,10 +1160,9 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
                     Skip
                   </button>
                 )}
-                {!gameState.waitingForBonus && !hasDrawBonus && !hasPendingCounter && (
+                {!gameState.waitingForBonus && !hasDrawBonus && !hasPendingCounter && canPickUp && (
                   <button
                     onClick={handlePickup}
-                    disabled={playableCardIds.length > 0}
                     className="table-action table-action--red"
                   >
                     Pick up {gameState.pickupPile.length}
