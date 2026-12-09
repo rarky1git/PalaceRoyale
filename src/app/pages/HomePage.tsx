@@ -5,6 +5,7 @@ import { MAX_DECKS, MAX_PLAYERS_PER_DECK, PlayerStats, BOT_PROFILES } from '../g
 import { WHATS_NEW_SEEN_KEY, APP_VERSION } from './WhatsNewPage';
 import { VERSION_HISTORY } from '../data/versionHistory';
 import { TUTORIAL_SEEN_KEY } from '../components/TutorialOverlay';
+import { API } from '../lib/api';
 
 const PLAYER_EMOJIS = ['🦆', '🐻', '🦁', '🐸', '🦊', '🐺', '🦝', '🐼', '🦋', '🐠', '🦄', '🐯'];
 const STATS_KEY = 'palace-stats';
@@ -201,11 +202,7 @@ export default function HomePage() {
 
   const rejoinGame = async (code: string, playerId: string) => {
     try {
-      const API = `https://${(await import('/utils/supabase/info')).projectId}.supabase.co/functions/v1/make-server-990c827f`;
-      const { publicAnonKey } = await import('/utils/supabase/info');
-      const res = await fetch(`${API}/games/${code}`, {
-        headers: { 'Authorization': `Bearer ${publicAnonKey}` },
-      });
+      const res = await fetch(`${API}/games/${code}`);
       const data = await res.json();
       if (res.ok && data.state) {
         navigate('/multiplayer', { state: { code, playerId, gameState: data.state } });

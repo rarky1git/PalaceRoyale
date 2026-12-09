@@ -11,7 +11,7 @@ A web-based implementation of the **Palace** card game (also known as Scum or Sh
 ## Features
 
 - **Single-player** — play against AI bots with full Palace rule enforcement
-- **Multiplayer** — create or join a lobby with a 6-character code, real-time state sync via Supabase
+- **Multiplayer** — create or join a lobby with a 6-character code, game state stored in Neon Postgres, live chat via Neon Realtime (Ably as a fallback)
 - **Rejoin multiplayer** — resume a disconnected game from the home screen
 - **Full rule engine** — draw bonuses, counters, four-of-a-kind slams, eliminations, card rank 2–Ace
 - **Particle effects** — visual animations for slams, wipeouts, and sparkles
@@ -29,7 +29,8 @@ A web-based implementation of the **Palace** card game (also known as Scum or Sh
 | Components | Radix UI + MUI Icons + Lucide |
 | Routing | React Router v7 |
 | Animations | Motion (Framer Motion) |
-| Backend | Supabase (PostgreSQL + Edge Functions) |
+| Backend | Vercel Functions (`/api`) + Neon Postgres |
+| Realtime | Neon Realtime for in-game chat (Ably fallback) |
 | Hosting | Vercel |
 
 ## Getting Started
@@ -38,10 +39,10 @@ A web-based implementation of the **Palace** card game (also known as Scum or Sh
 # Install dependencies
 npm install
 
-# Copy env template and fill in your Supabase credentials
+# Copy env template and fill in your Neon credentials
 cp .env.example .env.local
 
-# Start dev server
+# Start dev server (also serves the /api routes locally)
 npm run dev
 
 # Build for production
@@ -52,10 +53,14 @@ npm run build
 
 | Variable | Description |
 |---|---|
-| `VITE_SUPABASE_PROJECT_ID` | Your Supabase project ID |
-| `VITE_SUPABASE_ANON_KEY` | Your Supabase public anon key |
+| `DATABASE_URL` | Neon connection string (server only) |
+| `NEON_REALTIME_URL` | Neon Realtime endpoint, from the Neon Console's Realtime page (server only; sent to the browser by the API) |
+| `NEON_REALTIME_SECRET` | Neon Realtime secret (server only) |
+| `VITE_REALTIME_PROVIDER` | Optional. `neon` (default) or `ably` for chat |
+| `ABLY_API_KEY` | Only for `ably`: Ably API key with publish + subscribe (server only) |
+| `VITE_API_BASE_URL` | Optional. Only if the API is on another origin; defaults to `/api` |
 
-See `.env.example` for the template.
+See `.env.example` for the template. On Vercel, add these under Project → Settings → Environment Variables. In the Neon Console's Realtime settings, add every origin the site runs on (for example `https://palace-royale.vercel.app` and `http://localhost:5173`) to the allowed origins, or chat stays stuck connecting. The `games` and `game_chat` tables are created automatically on first use (schema in `db/schema.sql`).
 
 ## Update History
 
@@ -77,7 +82,8 @@ src/
 │   ├── contexts/            # SettingsContext (persistent game settings)
 │   └── pages/               # HomePage, RobotGamePage, MultiplayerGamePage,
 │                            #   LobbyPage, HowToPlayPage, SettingsPage
-supabase/
-└── functions/server/        # Deno Edge Function (Hono) — game lobby API
-utils/supabase/              # Supabase client config
+api/
+├── index.ts                 # Vercel Function: game lobby API + chat endpoints
+└── _lib/                    # Neon queries, game routes, Neon Realtime sealing, Ably token helper
+db/schema.sql                # Postgres schema (auto-created by the API)
 ```
