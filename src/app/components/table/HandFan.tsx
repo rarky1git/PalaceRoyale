@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
+import type { MotionValue } from 'motion/react';
 import { animate, motion, useMotionValue } from 'motion/react';
 import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Hand } from 'lucide-react';
 import type { Card } from '../../game-engine';
@@ -17,6 +18,10 @@ type Loose = { fx: number; fy: number; rot: number };
 type Layout = { order: string[]; loose: Record<string, Loose> };
 type Target = { x: number; y: number; rot: number; scale: number; z: number };
 type Rect = { left: number; top: number; width: number; height: number };
+/** A selected card riding along under the one you drag, tilted so the cards beneath peek out. */
+type StackMember = { id: string; dx: number; dy: number; rot: number };
+type Stack = { lead: string; leadRot: number; members: StackMember[] };
+type Follow = { mx: MotionValue<number>; my: MotionValue<number>; dx: number; dy: number; rot: number; z: number };
 
 export type DropResult = 'played' | 'invalid';
 
@@ -94,6 +99,10 @@ export function HandFan({
   const [scrollX, setScrollX] = useState(0);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [invalidId, setInvalidId] = useState<string | null>(null);
+  const [stack, setStack] = useState<Stack | null>(null);
+  // Where the dragged card is (its top-left), so the rest of the stack can follow it.
+  const dragX = useMotionValue(0);
+  const dragY = useMotionValue(0);
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
   const prevIdsRef = useRef<Set<string> | null>(null);
   const keyRef = useRef(storageKey);
@@ -254,6 +263,33 @@ export function HandFan({
     onDragState(state);
   };
 
+  /** Drag start: with several cards selected, the others join the one you picked up. Returns its lift tilt. */
+  const startDrag = (id: string): number | undefined => {
+    setDraggingId(id);
+    reportDrag('dragging');
+    sound('slide');
+    const others = mode === 'play' && selectedIds.includes(id)
+      ? order.filter(o => o !== id && selectedIds.includes(o))
+      : [];
+    if (others.length === 0) { setStack(null); return undefined; }
+    const rand = (a: number, b: number) => a + Math.random() * (b - a);
+    const members = others.map((o, i) => {
+      const side = i % 2 === 0 ? -1 : 1;
+      return { id: o, dx: rand(-7, 7), dy: rand(-5, 6), rot: side * rand(6, 15) };
+    });
+    const leadRot = rand(-4, 4);
+    setStack({ lead: id, leadRot, members });
+    sound('shuffle');
+    return leadRot;
+  };
+
+  const follows = useMemo(() => {
+    const m = new Map<string, Follow>();
+    if (!stack) return m;
+    stack.members.forEach((mem, i) => m.set(mem.id, { mx: dragX, my: dragY, dx: mem.dx, dy: mem.dy, rot: mem.rot, z: 990 - i }));
+    return m;
+  }, [stack, dragX, dragY]);
+
   const handleDragMove = (clientX: number, clientY: number) => {
     const w = whereIs(clientX, clientY);
     reportDrag(w === 'pile' ? 'over-pile' : w === 'palace' && mode === 'setup' ? 'over-palace' : 'dragging');
@@ -262,6 +298,8 @@ export function HandFan({
   const handleDrop = (id: string, clientX: number, clientY: number, center: { x: number; y: number }): 'stay' | 'back' | 'invalid' => {
     reportDrag('idle');
     setDraggingId(null);
+    const group = stack && stack.lead === id ? stack : null;
+    setStack(null);
     const where = whereIs(clientX, clientY);
     if (mode === 'setup') {
       const isSel = selectedIds.includes(id);
@@ -279,13 +317,14 @@ export function HandFan({
     }
     if (where === 'hand' && zone) {
       // Reorder inside the fan: find the slot nearest the drop point.
-      const others = fanIds.filter(f => f !== id);
+      const moving = group ? [id, ...group.members.map(m => m.id)] : [id];
+      const others = fanIds.filter(f => !moving.includes(f));
       const startX = overflow ? zone.left + 12 - sx : zone.left + (zone.width - (cw + others.length * spacing)) / 2;
       const idx = clamp(Math.round((center.x - cw / 2 - startX) / Math.max(1, spacing)), 0, others.length);
-      const nextFan = [...others.slice(0, idx), id, ...others.slice(idx)];
+      const nextFan = [...others.slice(0, idx), ...moving, ...others.slice(idx)];
       setLayout(prev => {
         const nextLoose = { ...prev.loose };
-        delete nextLoose[id];
+        for (const m of moving) delete nextLoose[m];
         const looseIds = order.filter(o => nextLoose[o]);
         return { order: [...nextFan, ...looseIds.filter(l => !nextFan.includes(l))], loose: nextLoose };
       });
@@ -294,8 +333,26 @@ export function HandFan({
     }
     // Leave it on the table where you dropped it (H5).
     if (rootSize.w > 0) {
-      const fx = clamp(center.x, 28, rootSize.w - 28) / rootSize.w;
-      const fy = clamp(center.y, 36, rootSize.h - 36) / rootSize.h;
+      const cx = clamp(center.x, 28, rootSize.w - 28);
+      const cy = clamp(center.y, 36, rootSize.h - 36);
+      const fx = cx / rootSize.w;
+      const fy = cy / rootSize.h;
+      if (group) {
+        // The stack settles together where you let go, keeping its tilts (H5: stays all game).
+        setLayout(prev => {
+          const nextLoose = { ...prev.loose };
+          delete nextLoose[id];
+          group.members.forEach(m => { delete nextLoose[m.id]; });
+          // Bottom of the stack first, so the card you held stays on top.
+          [...group.members].reverse().forEach(m => {
+            nextLoose[m.id] = { fx: (cx + m.dx) / rootSize.w, fy: (cy + m.dy) / rootSize.h, rot: m.rot };
+          });
+          nextLoose[id] = { fx, fy, rot: group.leadRot };
+          return { order: prev.order, loose: nextLoose };
+        });
+        sound('snap');
+        return 'stay';
+      }
       setLayout(prev => ({ order: prev.order, loose: { ...prev.loose, [id]: { fx, fy, rot: seededTilt(`${id}-${Math.round(fx * 1000)}`, 9) } } }));
       sound('snap');
       return 'stay';
@@ -412,7 +469,9 @@ export function HandFan({
             label={faceDown ? `Hidden card ${order.indexOf(id) + 1}` : cardName(card)}
             registerRef={el => { if (el) cardRefs.current.set(id, el); else cardRefs.current.delete(id); }}
             onTap={() => { if (canSelect) { onToggle(id); sound('pop'); } }}
-            onDragStart={() => { setDraggingId(id); reportDrag('dragging'); sound('slide'); }}
+            onDragStart={() => startDrag(id)}
+            onDragPos={(px, py) => { dragX.set(px); dragY.set(py); }}
+            follow={follows.get(id) ?? null}
             onDragMove={handleDragMove}
             onDrop={(x, y, center) => handleDrop(id, x, y, center)}
             onKey={e => onCardKey(id, e)}
@@ -476,7 +535,10 @@ interface FanCardProps {
   label: string;
   registerRef: (el: HTMLDivElement | null) => void;
   onTap: () => void;
-  onDragStart: () => void;
+  onDragStart: () => number | undefined;
+  onDragPos: (x: number, y: number) => void;
+  /** Set while this card rides in a stack under another card you're dragging. */
+  follow: Follow | null;
   onDragMove: (clientX: number, clientY: number) => void;
   onDrop: (clientX: number, clientY: number, center: { x: number; y: number }) => 'stay' | 'back' | 'invalid';
   onKey: (e: ReactKeyboardEvent) => void;
@@ -484,7 +546,7 @@ interface FanCardProps {
 
 function FanCard({
   id, card, faceDown, cw, target, spawn, selected, dimmed, loose, dragging, invalid, badge, label,
-  registerRef, onTap, onDragStart, onDragMove, onDrop, onKey,
+  registerRef, onTap, onDragStart, onDragPos, follow, onDragMove, onDrop, onKey,
 }: FanCardProps) {
   const ch = cw * 1.4;
   const x = useMotionValue(spawn ? spawn.x : target.x);
@@ -497,6 +559,7 @@ function FanCard({
   targetRef.current = target;
   const dragRef = useRef<{ pid: number; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
   const reduced = prefersReducedMotion();
+  const wasFollowing = useRef(false);
 
   const remember = () => handPositions.set(id, { x: x.get() + cw / 2, y: y.get() + ch / 2, t: Date.now() });
 
@@ -522,9 +585,40 @@ function FanCard({
       if (spawn) glide(target, spawn.delay); else remember();
       return;
     }
-    if (!dragRef.current?.moved) glide(target);
+    if (!dragRef.current?.moved && !wasFollowing.current) glide(target);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target.x, target.y, target.rot, target.scale]);
+
+  // Ride in the stack under the card you're dragging, then go wherever the drop puts it.
+  useEffect(() => {
+    if (!follow) {
+      if (wasFollowing.current) {
+        wasFollowing.current = false;
+        requestAnimationFrame(() => glide(targetRef.current));
+      }
+      return;
+    }
+    wasFollowing.current = true;
+    const chase = { type: 'spring' as const, stiffness: 520, damping: 34, mass: 0.7 };
+    const go = () => {
+      const tx = follow.mx.get() + follow.dx;
+      const ty = follow.my.get() + follow.dy;
+      if (reduced) { x.set(tx); y.set(ty); remember(); return; }
+      animate(x, tx, chase);
+      animate(y, ty, chase);
+    };
+    if (reduced) { rotate.set(follow.rot); scale.set(1.07); }
+    else {
+      animate(rotate, follow.rot, { duration: 0.22 });
+      animate(scale, 1.07, { duration: 0.22 });
+    }
+    go();
+    const offX = follow.mx.on('change', go);
+    const offY = follow.my.on('change', go);
+    const offPos = x.on('change', remember);
+    return () => { offX(); offY(); offPos(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [follow]);
 
   // Flip over when the card changes face (M3).
   useEffect(() => {
@@ -551,12 +645,13 @@ function FanCard({
     if (!d.moved) {
       if (Math.hypot(dx, dy) < 6) return;
       d.moved = true;
-      onDragStart();
-      animate(rotate, targetRef.current.rot * 0.4 + 3, { duration: 0.15 });
+      const lift = onDragStart();
+      animate(rotate, lift ?? targetRef.current.rot * 0.4 + 3, { duration: 0.15 });
       animate(scale, 1.07, { duration: 0.15 });
     }
     x.set(d.ox + dx);
     y.set(d.oy + dy);
+    onDragPos(x.get(), y.get());
     onDragMove(e.clientX, e.clientY);
   };
   const finish = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
@@ -577,8 +672,8 @@ function FanCard({
   return (
     <motion.div
       ref={registerRef}
-      className={`fan-card${selected ? ' is-selected' : ''}${dragging ? ' is-dragging' : ''}${loose ? ' is-loose' : ''}${invalid ? ' is-invalid' : ''}`}
-      style={{ x, y, rotate, scale, zIndex: dragging ? 999 : target.z }}
+      className={`fan-card${selected ? ' is-selected' : ''}${dragging ? ' is-dragging' : ''}${follow ? ' is-stacked' : ''}${loose ? ' is-loose' : ''}${invalid ? ' is-invalid' : ''}`}
+      style={{ x, y, rotate, scale, zIndex: dragging ? 999 : follow ? follow.z : target.z }}
       role="button"
       tabIndex={0}
       aria-label={label}

@@ -486,6 +486,9 @@ button.pc { cursor: default; }
 .fan-card .pc.pc.is-selected:active { transform: none; }
 .fan-card.is-dragging .pc { box-shadow: var(--sh-lift), 0 30px 40px -14px rgba(0, 0, 0, 0.55); }
 .fan-card.is-loose .pc { box-shadow: var(--sh-low); }
+/* Selected cards riding under the one you drag: a loose, tilted stack. */
+.fan-card.is-stacked { pointer-events: none; }
+.fan-card.is-stacked .pc { box-shadow: var(--sh-low), 0 14px 22px -10px rgba(0, 0, 0, 0.5); }
 .fan-card:focus-visible .pc { outline: 2px solid #fde68a; outline-offset: 2px; }
 .fan-card.is-invalid .fan-card-inner { animation: card-refuse 380ms ease; }
 @keyframes card-refuse {
