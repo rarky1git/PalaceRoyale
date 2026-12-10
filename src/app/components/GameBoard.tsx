@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router';
-import { Video, AlignLeft, AlignRight, MessageCircle, HelpCircle, Settings } from 'lucide-react';
+import { Video, AlignLeft, AlignRight, MessageCircle, HelpCircle, Settings, Info } from 'lucide-react';
 import { ChatBubble } from './ChatBubble';
 import {
   GameState, PlayerStats,
@@ -28,6 +28,7 @@ import { TutorialOverlay, TUTORIAL_STEPS, TUTORIAL_SEEN_KEY } from './TutorialOv
 import { HandFan, type DropResult } from './table/HandFan';
 import { OpponentArc, type SeatFx } from './table/TableSeats';
 import { TableCenter, type TableHint } from './table/TableCenter';
+import { TurnDot } from './table/TurnDot';
 import { EffectsLayer, type EffectsApi } from './table/EffectsLayer';
 import { playTableSound, type TableSound } from './table/sounds';
 import { anchorCenterIn, anchorEl, clamp, handPositions, isEmojiOnly, seeded } from './table/tableKit';
@@ -123,7 +124,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   // In-game chat panel
   const [showChatPanel, setShowChatPanel] = useState(false);
   const [chatInputText, setChatInputText] = useState('');
-  const { settings } = useSettings();
+  const { settings, toggleSetting } = useSettings();
 
   // Card table state
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1010,6 +1011,17 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         <button onClick={() => setShowHelp(true)} title="How to Play" aria-label="How to play" className="table-tool">
           <HelpCircle className="w-4 h-4" />
         </button>
+        {(isPlaying || isSetup) && (
+          <button
+            onClick={() => toggleSetting('hintBar')}
+            title={settings.hintBar ? 'Hide hints' : 'Show hints'}
+            aria-label={settings.hintBar ? 'Hide hints' : 'Show hints'}
+            aria-pressed={settings.hintBar}
+            className="table-tool"
+          >
+            <Info className="w-4 h-4" />
+          </button>
+        )}
         <button onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings" className="table-tool">
           <Settings className="w-4 h-4" />
         </button>
@@ -1117,7 +1129,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         data-fx={seatFx[myPlayerId]}
       >
         {sweepKey > 0 && myTurnLit && <span key={sweepKey} className="seat-sweep" aria-hidden="true" />}
-        {hint && (
+        {hint && settings.hintBar && (
           <div className="relative z-[2] flex justify-center px-2">
             <div className="table-hint" data-tone={hint.tone} aria-live="polite">{hint.text}</div>
           </div>
@@ -1279,6 +1291,12 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         toolsEl={toolsEl}
       />
       <EffectsLayer ref={fxRef} enabled={fxOn} light={settings.lightEffects} />
+      <TurnDot
+        rootRef={rootRef}
+        target={isPlaying && !settings.hintBar && currentPlayer
+          ? (currentPlayer.id === myPlayerId ? 'my-plaque' : `seat-${currentPlayer.id}-plaque`)
+          : null}
+      />
       {/* Overlays sit above the hand, the pile flights and the effects. */}
       {/* Tutorial overlay — shown during guided tutorial mode */}
       {tutorialMode && tutorialStep > 0 && (

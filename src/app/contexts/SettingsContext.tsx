@@ -14,6 +14,8 @@ export interface GameSettings {
   tableTilt: boolean;
   /** Lighter table effects: fewer particles and no table jolt (A6). */
   lightEffects: boolean;
+  /** The hint plate above your name; when off, a glowing dot marks whose turn it is. */
+  hintBar: boolean;
   /** Felt colour for the table (T6). */
   feltColor: FeltColor;
 }
@@ -39,6 +41,7 @@ const defaultSettings: GameSettings = {
   turnHighlight: false,
   tableTilt: true,
   lightEffects: false,
+  hintBar: true,
   feltColor: 'green',
 };
 

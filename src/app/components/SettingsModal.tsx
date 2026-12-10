@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
-import { X, Settings, Volume2, VolumeX, Music, Music2, Maximize, Minimize, Sparkles, Bug, GraduationCap, Lightbulb, History, Box, Feather, Download, Upload } from 'lucide-react';
+import { X, Settings, Volume2, VolumeX, Music, Music2, Maximize, Minimize, Sparkles, Bug, GraduationCap, Lightbulb, History, Box, Feather, Download, Upload, Info } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import type { BooleanSettingKey } from '../contexts/SettingsContext';
 import { FeltPicker } from './table/FeltPicker';
@@ -96,6 +96,13 @@ const SETTING_ROWS: SettingRow[] = [
     iconOff: <Lightbulb className="w-5 h-5 text-green-500" />,
   },
   {
+    key: 'hintBar',
+    label: 'Hint Bar',
+    description: 'Tips above your name. When off, a glowing dot shows whose turn it is',
+    iconOn: <Info className="w-5 h-5 text-yellow-300" />,
+    iconOff: <Info className="w-5 h-5 text-green-500" />,
+  },
+  {
     key: 'tableTilt',
     label: 'Table Tilt',
     description: 'Tilts the felt a little so the table looks 3D',
@@ -115,7 +122,7 @@ const GROUPS: { title: string; keys: Array<BooleanSettingKey> }[] = [
   { title: 'Audio', keys: ['soundEnabled', 'musicEnabled'] },
   { title: 'Display', keys: ['fullscreenMode'] },
   { title: 'Table', keys: ['tableTilt', 'particleEffects', 'lightEffects'] },
-  { title: 'Gameplay', keys: ['beginnerMode', 'turnHighlight'] },
+  { title: 'Gameplay', keys: ['hintBar', 'beginnerMode', 'turnHighlight'] },
   { title: 'Developer', keys: ['debugMode'] },
 ];
 

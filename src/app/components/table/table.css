@@ -737,6 +737,25 @@ button.pc { cursor: default; }
 .fx-layer { position: absolute; inset: 0; z-index: 40; pointer-events: none; overflow: hidden; }
 .fx-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .fx-abs { position: absolute; left: 0; top: 0; }
+
+/* Turn dot: a glowing marker on the active player's plaque when the hint bar is off. */
+.turn-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #fffbe6, #fde047 45%, #f59e0b);
+  box-shadow: 0 0 0 1.5px rgba(255, 250, 220, 0.9), 0 0 10px 3px rgba(250, 204, 21, 0.75), 0 0 22px 6px rgba(250, 204, 21, 0.35);
+  animation: turn-dot-glow 1.6s ease-in-out infinite;
+}
+@keyframes turn-dot-glow {
+  0%, 100% { filter: brightness(1); box-shadow: 0 0 0 1.5px rgba(255, 250, 220, 0.9), 0 0 10px 3px rgba(250, 204, 21, 0.75), 0 0 22px 6px rgba(250, 204, 21, 0.35); }
+  50% { filter: brightness(1.15); box-shadow: 0 0 0 1.5px rgba(255, 250, 220, 1), 0 0 14px 5px rgba(250, 204, 21, 0.9), 0 0 30px 10px rgba(250, 204, 21, 0.45); }
+}
+@media (prefers-reduced-motion: reduce) { .turn-dot { animation: none; } }
 .fx-ring {
   width: 40px;
   height: 40px;
