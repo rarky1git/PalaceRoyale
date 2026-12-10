@@ -1,3 +1,4 @@
+import { accountApi } from './_lib/accounts.js';
 import { handleApi } from './_lib/games.js';
 import { getNeonQuery, type QueryFn } from './_lib/db.js';
 import { ablyTokenHandler } from './_lib/ably.js';
@@ -16,6 +17,8 @@ export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const route = url.searchParams.get('route') ?? url.pathname;
+    const accountPath = /^\/?(?:api\/)?account\/(profile|social|stats\/(?:round|import)|friends|subscription|nudges|invites\/join)\/?$/.exec(route);
+    if (accountPath) return accountApi(request, accountPath[1], { query: lazyQuery });
     return handleApi(request, route, {
       query: lazyQuery,
       ablyToken: ablyTokenHandler,

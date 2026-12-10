@@ -1,3 +1,5 @@
+import { HomeAccount } from '../account/HomeAccount';
+import { usePalaceAccount } from '../account/context';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import { Bot, Wifi, BookOpen, Settings, RefreshCw, Sparkles, GraduationCap, X } from 'lucide-react';
@@ -101,6 +103,8 @@ function formatShortDateTime(ts?: number): string {
 
 export default function HomePage() {
   const navigate = useNavigate();
+  const { identity } = usePalaceAccount();
+  const inviteId = new URLSearchParams(window.location.search).get('invite') ?? undefined;
   const [playerCount, setPlayerCount] = useState(2);
   const [deckCount, setDeckCount] = useState(1);
   const [playerName, setPlayerName] = useState(() => {
@@ -320,7 +324,11 @@ export default function HomePage() {
               <span className="text-[10px] font-bold bg-yellow-500 text-black px-1.5 py-0.5 rounded-full shrink-0">NEW</span>
             </button>
           )}
-          {myStats && (
+          <HomeAccount inviteId={inviteId}
+            onHost={lobby=>navigate('/lobby',{state:{action:'host-invite',code:lobby.code,playerId:lobby.playerId,
+              playerCount:lobby.playerCount,playerName:lobby.username,playerEmoji:'⚔️',deckCount:Math.ceil(lobby.playerCount/MAX_PLAYERS_PER_DECK)}})}
+            onJoin={(inviteId,username)=>navigate('/lobby',{state:{action:'join-invite',inviteId,playerName:username,playerEmoji}})} />
+          {myStats && !identity && (
             <div className="flex items-center justify-between px-4 py-3 bg-yellow-500/10 border border-yellow-400/30 rounded-xl mb-1">
               <span className="text-xs text-yellow-300 font-semibold">🏆 Rankings</span>
               <div className="flex items-center gap-3 text-sm">

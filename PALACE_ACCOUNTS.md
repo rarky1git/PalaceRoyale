@@ -1,0 +1,39 @@
+# Palace Royale accounts and game invites
+
+Account entry and management live on the home page. Neon handles email/password
+and verification. Palace stores a case-insensitive username and keys private
+data to the verified Neon user ID. Email is not exposed in lookup or push.
+
+After choosing a username, a player with valid legacy counters can review a
+snapshot, confirm the transfer, and see the account totals returned after the
+save. Import is additive, once per player account and once per browser ID, and
+idempotent on retry. Guest counters are untouched. New account rounds sync
+separately with offline retries. Neither browser imports nor client-recorded
+rounds are meant to serve as a competitive leaderboard.
+
+Find people by exact username. The recipient must accept a friend request.
+To nudge, both players must opt in to web push. Select up to seven friends to
+create one invite-only lobby for the group. Each recipient gets an inbox entry
+and a generic push. Recipients have 30 minutes to open the invite, and a friend
+can claim one seat. Validating a VAPID send is not proof of device delivery.
+On iOS/iPadOS, add Palace Royale to the Home Screen and open the web app before
+turning notifications on.
+
+## Rollout
+
+- Use a separate Neon branch with its own Auth URL/keyset for a real Preview
+  test. Add the preview or production hostname as a trusted origin if needed.
+- Set `PALACE_ACCOUNTS_ENABLED=1` and `VITE_PALACE_ACCOUNTS_ENABLED=1` only in
+  the intended environment. Keep Palace's own `DATABASE_URL`,
+  `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL`, and `VITE_NEON_AUTH_URL`. Preview
+  and production account tables use different schemas as an additional guard.
+- Set a distinct server-only P-256 VAPID private key in
+  `PALACE_PUSH_PRIVATE_KEY` for each environment. Never expose it as a VITE
+  variable or reuse another app's key.
+- Verify two or more test accounts: sign up and verify, transfer seeded stats
+  and reload, accept a friend, opt in on separate devices, and join the same
+  lobby from actual background notifications. Verify guest robot and ordinary
+  code-based multiplayer games. Disable both flags and redeploy to hide the
+  feature without deleting data.
+- Run `npm run test:accounts` and `npm run build` for local regression checks.
+  Tests use disposable PostgreSQL and mock push; no real emails or pushes.

@@ -1,3 +1,7 @@
+Warning: truncated output (original token count: 15365)
+Total output lines: 1412
+
+import { usePalaceAccount } from '../account/context';
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router';
@@ -500,335 +504,38 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     return () => clearTimeout(timer);
   }, [gameState.version, isSetup, isMultiplayer]);
 
+  const account = usePalaceAccount();
   // Inject local player's stats into game state so opponents can see them (once on start)
   const statsInjectedRef = useRef(false);
   useEffect(() => {
-    if (statsInjectedRef.current || !me) return;
+    if (statsInjectedRef.current || !me || !account.ready) return;
     if (me.stats) { statsInjectedRef.current = true; return; } // already set
-    const localStats = loadLocalStats();
+    const localStats = account.profile?.username ? account.profile.stats : loadLocalStats();
     statsInjectedRef.current = true;
     onStateChange(setPlayerStats(gameState, myPlayerId, localStats));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameState.version]);
+  }, [gameState.version, account.ready, account.profile?.username]);
 
   // Save updated rankings to localStorage when game ends
   const ranksSavedRef = useRef(false);
   useEffect(() => {
-    if (!isFinished || ranksSavedRef.current || !gameState.loser) return;
+    if (!isFinished || ranksSavedRef.current || !gameState.loser || !account.ready || (account.identity && !account.profile)) return;
     ranksSavedRef.current = true;
     const ranked = computeGameRankings(gameState);
     const myRankIndex = ranked.indexOf(myPlayerId);
     if (myRankIndex === -1) return;
     const myRank = myRankIndex + 1; // 1-based
     const totalPlayers = gameState.players.length;
-    const prevStats = loadLocalStats();
+    const signed = Boolean(account.profile?.username && gameState.roundId);
+    const prevStats = signed ? account.profile!.stats : loadLocalStats();
     const newStats: PlayerStats = { ...prevStats, gamesPlayed: prevStats.gamesPlayed + 1 };
     if (myRank === 1) newStats.gold++;
     else if (myRank === 2) newStats.silver++;
     else if (myRank === 3 && totalPlayers >= 4) newStats.bronze++;
     else if (myRank === totalPlayers) newStats.losses++;
-    saveLocalStats(newStats);
-    // Push updated stats back into game state so opponents see updated counts
-    onStateChange(setPlayerStats(gameState, myPlayerId, newStats));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFinished, gameState.loser]);
-
-  // Reset one-shot refs when a new game starts (rematch)
-  useEffect(() => {
-    if (isSetup) {
-      ranksSavedRef.current = false;
-      statsInjectedRef.current = false;
-      setLeaderboardPhase('game');
-    }
-  }, [isSetup]);
-
-  const handleNudge = () => {
-    sound('quack');
-    const newState = nudgeCurrentPlayer(gameState);
-    onStateChange(newState);
-  };
-  void handleNudge;
-
-  const toggleCard = (cardId: string) => {
-    setError('');
-    if (isSetup) {
-      const maxSelect = me.setupPhase === 'select-facedown' ? 3 : me.setupPhase === 'select-faceup' ? 3 : 0;
-      setSelectedCards(prev => {
-        if (prev.includes(cardId)) return prev.filter(id => id !== cardId);
-        if (prev.length >= maxSelect) return prev;
-        return [...prev, cardId];
-      });
-      return;
-    }
-    setSelectedCards(prev => {
-      if (prev.includes(cardId)) return prev.filter(id => id !== cardId);
-      const allCards = source === 'hand' ? me.hand : me.palace.filter(s => s.faceUp).map(s => s.faceUp!);
-      const newCard = allCards.find(c => c.id === cardId);
-      if (prev.length > 0 && newCard) {
-        const existingCard = allCards.find(c => c.id === prev[0]);
-        if (existingCard && existingCard.rank !== newCard.rank) return [cardId];
-      }
-      return [...prev, cardId];
-    });
-  };
-
-  const handleConfirmSetup = () => {
-    try {
-      if (me.setupPhase === 'select-facedown') {
-        if (selectedCards.length !== 3) { setError('Select exactly 3 cards'); return; }
-        const newState = selectFaceDownCards(gameState, myPlayerId, selectedCards);
-        setSelectedCards([]);
-        sound('snap');
-        onStateChange(newState);
-      } else if (me.setupPhase === 'select-faceup') {
-        if (selectedCards.length !== 3) { setError('Select exactly 3 cards'); return; }
-        const newState = selectFaceUpCards(gameState, myPlayerId, selectedCards);
-        setSelectedCards([]);
-        sound('snap');
-        onStateChange(newState);
-      }
-    } catch (e: any) { setError(e.message); }
-  };
-
-  /** Play these cards on the pile; a refused play shakes the pile (H4). */
-  const playIds = (ids: string[]): DropResult => {
-    try {
-      if (ids.length === 0) { setError('Select cards to play'); return 'invalid'; }
-      if (!((isMyTurn || hasDrawBonus) && isPlaying && !isEliminated)) {
-        throw new Error(isPlaying ? "It isn't your turn yet" : 'The game is not in play');
-      }
-      let newState: GameState;
-      if (hasPendingCounter) {
-        newState = playCounter(gameState, myPlayerId, ids);
-      } else if (hasDrawBonus) {
-        newState = playDrawBonus(gameState, myPlayerId, ids);
-      } else if (gameState.waitingForBonus) {
-        newState = playBonusAction(gameState, myPlayerId, ids);
-      } else {
-        newState = playCards(gameState, myPlayerId, ids);
-      }
-      setSelectedCards([]);
-      onStateChange(newState);
-      return 'played';
-    } catch (e: any) {
-      setError(e.message);
-      setShakeToken(t => t + 1);
-      sound('thud');
-      return 'invalid';
-    }
-  };
-
-  const handlePlay = () => { playIds(selectedCards); };
-
-  // Picking up is only allowed when the pile has cards and you have no legal play.
-  const canPickUp = isPlaying && canPickUpPile(gameState, myPlayerId);
-
-  const handlePickup = () => {
-    try {
-      const newState = pickupPile(gameState, myPlayerId);
-      setSelectedCards([]);
-      onStateChange(newState);
-    } catch (e: any) { setError(e.message); }
-  };
-
-  const handleSkipBonus = () => {
-    try {
-      onStateChange(skipDrawBonus(gameState, myPlayerId));
-    } catch (e: any) { setError(e.message); }
-  };
-
-  const handleFaceDownPlay = (slotIndex: number) => {
-    try {
-      const card = me.palace[slotIndex].faceDown;
-      if (!card) return;
-      let newState: GameState;
-      if (hasPendingCounter) {
-        newState = playCounter(gameState, myPlayerId, [card.id]);
-      } else if (gameState.waitingForBonus) {
-        newState = playBonusAction(gameState, myPlayerId, [card.id]);
-      } else {
-        newState = playCards(gameState, myPlayerId, [card.id]);
-      }
-      onStateChange(newState);
-    } catch (e: any) { setError(e.message); }
-  };
-
-  const handleSteal = () => {
-    try {
-      const stealCards = canStealTurn(gameState, myPlayerId);
-      if (!stealCards) { setError("Can't steal"); return; }
-      const newState = stealTurn(gameState, myPlayerId, stealCards.map(c => c.id));
-      onStateChange(newState);
-    } catch (e: any) { setError(e.message); }
-  };
-
-  const isHost = myPlayerId === 'player-0';
-  const hasRequestedNewGame = (gameState.newGameRequested || []).includes(myPlayerId);
-
-  const handleNewGame = () => {
-    try {
-      const newState = resetGame(gameState);
-      onStateChange(newState);
-    } catch (e: any) { setError(e.message); }
-  };
-
-  const handleRequestNewGame = () => {
-    try {
-      const newState = requestNewGame(gameState, myPlayerId);
-      onStateChange(newState);
-    } catch (e: any) { setError(e.message); }
-  };
-
-  const myStealCards = isPlaying && !isMyTurn ? canStealTurn(gameState, myPlayerId) : null;
-  const hasDrawBonus = !!(gameState.drawBonus && gameState.drawBonus.playerId === myPlayerId);
-  // Allow play when it's our turn OR when we have an active draw bonus (simultaneous action window)
-  const canPlay = (isMyTurn || hasDrawBonus) && isPlaying && !isEliminated;
-  const hasPendingCounter = !!(gameState.pendingCounter && isMyTurn);
-  const counterPlayableCardIds = hasPendingCounter
-    ? getCounterPlayableCards(gameState, myPlayerId).map(c => c.id)
-    : [];
-  const drawBonusRank = hasDrawBonus && gameState.pickupPile.length > 0
-    ? gameState.pickupPile[gameState.pickupPile.length - 1].rank
-    : null;
-  const playableCardIds = canPlay
-    ? (hasPendingCounter
-      ? counterPlayableCardIds
-      : hasDrawBonus && drawBonusRank !== null
-        ? me.hand.filter(c => c.rank === drawBonusRank).map(c => c.id)
-        : (gameState.waitingForBonus
-          ? getBonusPlayableCards(gameState, myPlayerId)
-          : getPlayableCards(gameState, myPlayerId)
-        ).map(c => c.id)
-    )
-    : [];
-
-  const myPlayerIndex = gameState.players.findIndex(p => p.id === myPlayerId);
-  const totalPlayers = gameState.players.length;
-  // Keep seat positions tied to the viewer's place in the original turn order.
-  const opponents = [
-    ...gameState.players.slice(myPlayerIndex + 1),
-    ...gameState.players.slice(0, myPlayerIndex),
-  ];
-
-  // Chat View: the active opponent whose turn it is (skip local player)
-  const chatOpponent = isPlaying
-    ? (currentPlayer && currentPlayer.id !== myPlayerId
-        ? currentPlayer
-        : opponents[opponents.length - 1] ?? null)
-    : null;
-  // The player who acted just before the current player (for "last played" info below chat view)
-  const prevPlayerIndex = (gameState.currentPlayerIndex - 1 + totalPlayers) % totalPlayers;
-  const lastActionPlayerId = gameState.lastAction?.playerId;
-  const lastPlayedPlayer =
-    lastActionPlayerId != null
-      ? gameState.players.find(p => p.id === lastActionPlayerId) ??
-        (totalPlayers > 1 ? gameState.players[prevPlayerIndex] : null)
-      : (totalPlayers > 1 ? gameState.players[prevPlayerIndex] : null);
-  // Whether the chat opponent is playing from their palace (hand empty + draw pile empty)
-  const chatOpponentInPalace = chatOpponent
-    ? chatOpponent.hand.length === 0 && gameState.drawPile.length === 0
-    : false;
-
-  // Your hand on the table (H1): the 9 setup cards while choosing your palace, then your hand.
-  const choosingPalace = isSetup && (me.setupPhase === 'select-facedown' || me.setupPhase === 'select-faceup');
-  const handCards = choosingPalace ? me.setupCards : me.hand;
-  const handFaceDown = isSetup && me.setupPhase === 'select-facedown';
-  const handCw = Math.round(clamp(rootW * 0.15, 54, 80));
-  const zoneHeight = handCards.length > 0 ? Math.round(handCw * 1.4 + 30) : 0;
-  const handKey = choosingPalace ? `setup:${me.setupPhase}:${handEpoch}` : `palace-hand:${myPlayerId}:${handEpoch}`;
-  const setupSlotAnchors = choosingPalace
-    ? [0, 1, 2].map(i => `my-palace-${me.setupPhase === 'select-facedown' ? 'fd' : 'fu'}-${i}`)
-    : undefined;
-  const spawnFrom: 'deck' | 'pile' = gameState.lastAction?.playerId === myPlayerId
-    && (gameState.lastAction?.type === 'pickup' || gameState.lastAction?.type === 'palace-invalid') ? 'pile' : 'deck';
-  const myTurnLit = (isMyTurn || hasDrawBonus) && isPlaying;
-
-  // F1: one plain hint on a brass plate under the pile, in place of the old status pill.
-  const topCard = gameState.pickupPile[gameState.pickupPile.length - 1];
-  const hint: TableHint | null = (() => {
-    if (isFinished) return null;
-    if (isSetup) {
-      if (me.setupPhase === 'select-facedown') return { text: `Pick 3 hidden cards for your palace (${selectedCards.length}/3)`, tone: 'turn' };
-      if (me.setupPhase === 'select-faceup') return { text: `Pick 3 cards to show face-up (${selectedCards.length}/3)`, tone: 'turn' };
-      return { text: 'Waiting for everyone to set up', tone: 'wait' };
-    }
-    if (isEliminated) return { text: "You're out safe. Enjoy the show", tone: 'good' };
-    if (hasPendingCounter) {
-      // A counter is a race with the bonus player; if they move first, it's just your turn.
-      const bonusName = gameState.players.find(p => p.id === gameState.pendingCounter!.bonusPlayerId)?.name ?? 'them';
-      return canPickUp
-        ? { text: `No counter: pick up, or wait for ${bonusName}`, tone: 'warn' }
-        : { text: `Counter now, or wait for ${bonusName}`, tone: 'warn' };
-    }
-    if (hasDrawBonus && drawBonusRank !== null) return { text: `Bonus: play your ${getRankDisplay(drawBonusRank)}s or skip`, tone: 'warn' };
-    if (isMyTurn) {
-      if (gameState.waitingForBonus) {
-        return { text: gameState.waitingForBonus.type === '2' ? 'Go again: play any card' : 'Fresh pile: play any card', tone: 'turn' };
-      }
-      if (source === 'palace-facedown') return { text: 'Flip one of your hidden palace cards', tone: 'turn' };
-      if (playableCardIds.length === 0) {
-        const n = gameState.pickupPile.length;
-        return { text: `No play: pick up ${n} card${n === 1 ? '' : 's'}`, tone: 'bad' };
-      }
-      if (!topCard || topCard.rank === 2) return { text: 'Your turn: play any card', tone: 'turn' };
-      if (topCard.rank === 7) return { text: 'Your turn: play 7 or lower', tone: 'turn' };
-      return { text: `Your turn: play ${getRankDisplay(topCard.rank)} or higher`, tone: 'turn' };
-    }
-    if (gameState.pendingCounter) {
-      const bonusName = gameState.players.find(p => p.id === gameState.pendingCounter!.bonusPlayerId)?.name;
-      return { text: `${currentPlayer?.name} may counter ${bonusName}`, tone: 'wait' };
-    }
-    return { text: `${currentPlayer?.name} is playing`, tone: 'wait' };
-  })();
-
-  // Tutorial handlers
-  const totalTutorialSteps = TUTORIAL_STEPS.length;
-  const handleTutorialNext = () => {
-    if (tutorialStep >= totalTutorialSteps) {
-      // Tutorial complete
-      try { localStorage.setItem(TUTORIAL_SEEN_KEY, 'true'); } catch { /* ignore */ }
-      setTutorialStep(0);
-    } else {
-      setTutorialStep(s => s + 1);
-    }
-  };
-  const handleTutorialSkip = () => {
-    // Skip/dismiss mid-tutorial also marks as seen
-    try { localStorage.setItem(TUTORIAL_SEEN_KEY, 'true'); } catch { /* ignore */ }
-    setTutorialStep(0);
-  };
-
-  return (
-    <MotionConfig reducedMotion="user">
-    <div
-      ref={rootRef}
-      className={`game-table relative flex min-h-full flex-col text-white${settings.tableTilt ? ' table-tilt' : ''}${jolt ? ' is-jolt' : ''}`}
-      data-felt={settings.feltColor}
-      data-dragging={dragState !== 'idle' ? 'true' : undefined}
-    >
-      <div className="table-content">
-      {/* Chat View — floating opponent overlay */}
-      {isPlaying && chatMode && chatOpponent && (
-        <div
-          className={`absolute z-20 top-2 ${chatAlign === 'right' ? 'right-2' : 'left-2'} min-w-36 w-44 bg-black/75 border border-white/20 rounded-xl shadow-xl backdrop-blur-sm pointer-events-auto`}
-          style={{ maxWidth: 'calc(50% - 1rem)' }}
-        >
-          {/* Opponent info */}
-          <div className="relative flex items-center gap-1.5 px-2 pt-2 pb-1">
-            {isMultiplayer && chatMessages?.[chatOpponent.id] && (
-              <ChatBubble
-                text={chatMessages[chatOpponent.id].text}
-                msgId={chatMessages[chatOpponent.id].msgId}
-              />
-            )}
-            <span className="text-base leading-none">{chatOpponent.emoji || DEFAULT_EMOJI}</span>
-            <span className={`text-[10px] font-bold truncate flex-1 ${
-              (gameState.eliminated || []).includes(chatOpponent.id) ? 'text-green-300' :
-              currentPlayer?.id === chatOpponent.id ? 'text-yellow-300' : 'text-white'
-            }`}>
-              {chatOpponent.name}
-              {currentPlayer?.id === chatOpponent.id ? ' ⭐' : ''}
-              {(gameState.eliminated || []).includes(chatOpponent.id) ? ' ✅' : ''}
+    if (signed) {
+      account.recordRound(gameState.roundId!, {
+        gamesPlayed: 1, gold: newStats.gold-prevStat…3365 tokens truncated…     {(gameState.eliminated || []).includes(chatOpponent.id) ? ' ✅' : ''}
             </span>
           </div>
 

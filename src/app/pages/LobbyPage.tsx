@@ -1,3 +1,4 @@
+import { accountRequest } from '../account/client';
 import { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { API, API_HEADERS } from '../lib/api';
@@ -10,7 +11,7 @@ const DEFAULT_EMOJI_FALLBACK = '🦆';
 export default function LobbyPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { action, playerName, playerEmoji, playerCount, deckCount, code: joinCode } = location.state || {};
+  const { action, playerName, playerEmoji, playerCount, deckCount, code: joinCode, playerId: hostPlayerId, inviteId } = location.state || {};
 
   const [gameCode, setGameCode] = useState('');
   const [playerId, setPlayerId] = useState('');
@@ -27,7 +28,9 @@ export default function LobbyPage() {
   useEffect(() => {
     if (action === 'create') {
       createGame();
-    } else if (action === 'join') {
+    } else if (action === 'host-invite' && joinCode && hostPlayerId) {
+      void openInvitedLobby();
+    } else if (action === 'join' || action === 'join-invite') {
       joinGame();
     } else {
       navigate('/');
@@ -57,16 +60,38 @@ export default function LobbyPage() {
     }
   };
 
+  const openInvitedLobby = async () => {
+    const myEmoji = playerEmoji || DEFAULT_EMOJI_FALLBACK;
+    try {
+      const res = await fetch(`${API}/games/${joinCode}`, { headers });
+      const data = await res.json();
+      if (!res.ok) throw Error(data.error || 'Could not open the invited lobby.');
+      if (data.state) {
+        navigate('/multiplayer', { state: { code: joinCode, playerId: hostPlayerId, playerEmoji: myEmoji, gameState: data.state } });
+        return;
+      }
+      setGameCode(joinCode); setPlayerId(hostPlayerId); setPlayers(data.players);
+      setExpectedCount(data.playerCount); setLoading(false);
+      startPolling(joinCode, hostPlayerId, myEmoji);
+    } catch(e) { setError(e instanceof Error ? e.message : 'Could not open the invited lobby.');setLoading(false); }
+  };
+
   const joinGame = async () => {
     try {
-      const res = await fetch(`${API}/games/${joinCode}/join`, {
-        method: 'POST', headers,
-        body: JSON.stringify({ playerName, playerEmoji: playerEmoji || DEFAULT_EMOJI_FALLBACK }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = action === 'join-invite'
+        ? await accountRequest<{code:string;playerId:string;players:{id:string;name:string;emoji?:string}[]}>('invites/join',{inviteId,playerEmoji})
+        : await (async () => {
+          const res = await fetch(`${API}/games/${joinCode}/join`, {
+            method: 'POST', headers,
+            body: JSON.stringify({ playerName, playerEmoji: playerEmoji || DEFAULT_EMOJI_FALLBACK }),
+          });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error);
+          return { ...result, code: joinCode };
+        })();
+      const code = data.code;
       const myEmoji = playerEmoji || DEFAULT_EMOJI_FALLBACK;
-      setGameCode(joinCode);
+      setGameCode(code);
       setPlayerId(data.playerId);
       setPlayers(data.players);
       // Build emoji map from server player records
@@ -78,11 +103,11 @@ export default function LobbyPage() {
       setLoading(false);
 
       // Get expected count
-      const gameRes = await fetch(`${API}/games/${joinCode}`, { headers });
+      const gameRes = await fetch(`${API}/games/${code}`, { headers });
       const gameData = await gameRes.json();
       setExpectedCount(gameData.playerCount);
 
-      startPolling(joinCode, data.playerId, myEmoji);
+      startPolling(code, data.playerId, myEmoji);
     } catch (e: any) {
       setError(e.message);
       setLoading(false);

@@ -124,6 +124,7 @@ async function joinGame(query: QueryFn, code: string, request: Request): Promise
               ),
               updated_at = now()
         WHERE code = $1
+          AND data->>'inviteOnly' IS DISTINCT FROM 'true'
           AND jsonb_array_length(data->'players') < (data->>'playerCount')::int
           AND (data->'state' IS NULL OR jsonb_typeof(data->'state') = 'null')
         RETURNING data`,
@@ -133,6 +134,7 @@ async function joinGame(query: QueryFn, code: string, request: Request): Promise
     if (!rows.length) {
       const gameData = await getGame(query, code);
       if (!gameData) return json({ error: 'Game not found' }, 404);
+      if ((gameData as GameData & {inviteOnly?: boolean}).inviteOnly) return json({ error: 'Join this game from your Palace Royale invite.' }, 403);
       if (gameData.players.length >= gameData.playerCount) {
         return json({ error: 'Game is full' }, 400);
       }
