@@ -1,8 +1,10 @@
+import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
-import { X, Settings, Volume2, VolumeX, Music, Music2, Maximize, Minimize, Sparkles, Bug, GraduationCap, Lightbulb, History, Download, Upload } from 'lucide-react';
+import { X, Settings, Volume2, VolumeX, Music, Music2, Maximize, Minimize, Sparkles, Bug, GraduationCap, Lightbulb, History, Box, Feather, Download, Upload } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
-import type { GameSettings } from '../contexts/SettingsContext';
+import type { BooleanSettingKey } from '../contexts/SettingsContext';
+import { FeltPicker } from './table/FeltPicker';
 import { TUTORIAL_SEEN_KEY } from './TutorialOverlay';
 import type { PlayerStats } from '../game-engine';
 
@@ -36,7 +38,7 @@ function decodeStats(input: string): PlayerStats | null {
 }
 
 interface SettingRow {
-  key: keyof GameSettings;
+  key: BooleanSettingKey;
   label: string;
   description: string;
   iconOn: React.ReactNode;
@@ -67,8 +69,8 @@ const SETTING_ROWS: SettingRow[] = [
   },
   {
     key: 'particleEffects',
-    label: 'Particle Effects',
-    description: 'Animations for slams, wipeouts & sparkles',
+    label: 'Table Effects',
+    description: 'Sparks, embers and light for 10s, 2s and wipeouts',
     iconOn: <Sparkles className="w-5 h-5 text-yellow-300" />,
     iconOff: <Sparkles className="w-5 h-5 text-green-500" />,
   },
@@ -88,16 +90,31 @@ const SETTING_ROWS: SettingRow[] = [
   },
   {
     key: 'turnHighlight',
-    label: 'Turn Flash',
-    description: 'Briefly flashes the board yellow when it becomes your turn',
+    label: 'Turn Light',
+    description: 'A light sweeps around your seat when it becomes your turn',
     iconOn: <Lightbulb className="w-5 h-5 text-yellow-300" />,
     iconOff: <Lightbulb className="w-5 h-5 text-green-500" />,
   },
+  {
+    key: 'tableTilt',
+    label: 'Table Tilt',
+    description: 'Tilts the felt a little so the table looks 3D',
+    iconOn: <Box className="w-5 h-5 text-yellow-300" />,
+    iconOff: <Box className="w-5 h-5 text-green-500" />,
+  },
+  {
+    key: 'lightEffects',
+    label: 'Lighter Effects',
+    description: 'Fewer particles and no table shake, for slower phones',
+    iconOn: <Feather className="w-5 h-5 text-yellow-300" />,
+    iconOff: <Feather className="w-5 h-5 text-green-500" />,
+  },
 ];
 
-const GROUPS: { title: string; keys: Array<keyof GameSettings> }[] = [
+const GROUPS: { title: string; keys: Array<BooleanSettingKey> }[] = [
   { title: 'Audio', keys: ['soundEnabled', 'musicEnabled'] },
-  { title: 'Display', keys: ['fullscreenMode', 'particleEffects'] },
+  { title: 'Display', keys: ['fullscreenMode'] },
+  { title: 'Table', keys: ['tableTilt', 'particleEffects', 'lightEffects'] },
   { title: 'Gameplay', keys: ['beginnerMode', 'turnHighlight'] },
   { title: 'Developer', keys: ['debugMode'] },
 ];
@@ -165,7 +182,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
       onClick={onClose}
@@ -240,6 +257,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                       </button>
                     );
                   })}
+                {group.title === 'Table' && <FeltPicker />}
                 </div>
               </div>
             );
@@ -353,5 +371,5 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
-  );
+  , document.body);
 }

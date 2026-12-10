@@ -1,17 +1,17 @@
-import { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router';
-import { Video, AlignLeft, AlignRight, ChevronLeft, ChevronRight, MessageCircle, HelpCircle, Settings } from 'lucide-react';
+import { Video, AlignLeft, AlignRight, MessageCircle, HelpCircle, Settings } from 'lucide-react';
 import { ChatBubble } from './ChatBubble';
 import {
-  GameState, Card, Player, PlayerStats,
+  GameState, PlayerStats,
   getPlayableCards, getBonusPlayableCards, getPlayerSource,
-  canStealTurn, getRankDisplay, getSuitSymbol, getSuitColor, cardValue,
+  canStealTurn, getRankDisplay, cardValue,
   playCards, playBonusAction, pickupPile, stealTurn,
-  playDrawBonus,
+  playDrawBonus, skipDrawBonus,
   playCounter, getCounterPlayableCards, aiHandleCounter,
   selectFaceDownCards, selectFaceUpCards,
-  aiSetup, aiPlayTurn, checkAISteal,
+  aiSetup, aiPlayTurn, checkAISteal, canPickUpPile, aiDrawBonusMove,
   deepClone,
   setPlayerEmoji, nudgeCurrentPlayer,
   setPlayerStats, computeGameRankings,
@@ -19,13 +19,20 @@ import {
   resetGame, requestNewGame,
   getBotProfile, getRandomBotDelay,
 } from '../game-engine';
-import { PlayingCard, CardStack } from './PlayingCard';
+import type { Card } from '../game-engine';
 import { PalaceDisplay } from './PalaceDisplay';
 import { HowToPlayModal } from './HowToPlayModal';
 import { SettingsModal } from './SettingsModal';
 import { useSettings } from '../contexts/SettingsContext';
 import { TutorialOverlay, TUTORIAL_STEPS, TUTORIAL_SEEN_KEY } from './TutorialOverlay';
+import { HandFan, type DropResult } from './table/HandFan';
+import { OpponentArc, type SeatFx } from './table/TableSeats';
+import { TableCenter, type TableHint } from './table/TableCenter';
+import { EffectsLayer, type EffectsApi } from './table/EffectsLayer';
+import { playTableSound, type TableSound } from './table/sounds';
+import { anchorCenterIn, clamp, isEmojiOnly, seeded } from './table/tableKit';
 import './GameBoard.css';
+import './table/table.css';
 
 // Seeded random per card ID for consistent rotations
 const DEFAULT_EMOJI = '🦆';
@@ -74,20 +81,6 @@ function getSourceStatusLabel(source: ReturnType<typeof getPlayerSource>, isElim
   return 'No cards!';
 }
 
-function seededRandom(seed: string): number {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash) + seed.charCodeAt(i);
-    hash |= 0;
-  }
-  return ((hash & 0x7fffffff) % 1000) / 1000;
-}
-
-function getCardRotation(cardId: string, range: number = 5): number {
-  const r = seededRandom(cardId);
-  return (r * range * 2) - range;
-}
-
 export interface ChatEntry {
   text: string;
   msgId: number;
@@ -104,6 +97,13 @@ interface GameBoardProps {
   onSendChat?: (text: string) => void;
 }
 
+type DragState = 'idle' | 'dragging' | 'over-pile' | 'over-palace';
+type Reveal = { card: Card; ok: boolean; nearMiss: boolean; key: number };
+
+function handEpochKey(playerId: string) {
+  return `palace-hand-epoch:${playerId}`;
+}
+
 export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer, playerEmoji, tutorialMode = false, chatMessages, onSendChat }: GameBoardProps) {
   const navigate = useNavigate();
   const [selectedCards, setSelectedCards] = useState<string[]>([]);
@@ -113,23 +113,10 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   const [showSettings, setShowSettings] = useState(false);
   // Tutorial step: 0 = hidden, 1..N = active step
   const [tutorialStep, setTutorialStep] = useState<number>(() => tutorialMode ? 1 : 0);
-  const [animEffect, setAnimEffect] = useState<'slam' | 'sparkle' | 'wipeout' | 'palace-invalid' | 'palace-valid' | 'pickup' | 'one-card-palace' | null>(null);
-  const [animEmoji, setAnimEmoji] = useState<string | null>(null);
-  const [palaceInvalidCard, setPalaceInvalidCard] = useState<Card | null>(null);
-  const [palaceInvalidPlayerName, setPalaceInvalidPlayerName] = useState<string>('');
-  const [palaceValidCard, setPalaceValidCard] = useState<Card | null>(null);
-  const [palaceNearMiss, setPalaceNearMiss] = useState(false);
-  const [oneCardPlayerName, setOneCardPlayerName] = useState<string>('');
-  const [oneCardPlayerEmoji, setOneCardPlayerEmoji] = useState<string>('');
-  const [handPage, setHandPage] = useState(0);
   const logRef = useRef<HTMLDivElement>(null);
   const prevVersionRef = useRef(gameState.version);
-  const palaceInvalidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const palaceValidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const oneCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevNudgeCountRef = useRef(gameState.nudgeCount ?? 0);
   const [leaderboardPhase, setLeaderboardPhase] = useState<'game' | 'alltime'>('game');
-  const [turnFlash, setTurnFlash] = useState(false);
   // Chat View (floating opponent overlay) — multiplayer only
   const [chatMode, setChatMode] = useState(false);
   const [chatAlign, setChatAlign] = useState<'right' | 'left'>('right');
@@ -137,6 +124,43 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   const [showChatPanel, setShowChatPanel] = useState(false);
   const [chatInputText, setChatInputText] = useState('');
   const { settings } = useSettings();
+
+  // Card table state
+  const rootRef = useRef<HTMLDivElement>(null);
+  const zoneRef = useRef<HTMLDivElement>(null);
+  const fxRef = useRef<EffectsApi>(null);
+  const [toolsEl, setToolsEl] = useState<HTMLDivElement | null>(null);
+  const [rootW, setRootW] = useState(0);
+  const [dragState, setDragState] = useState<DragState>('idle');
+  const [shakeToken, setShakeToken] = useState(0);
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const [seatFx, setSeatFx] = useState<Record<string, SeatFx>>({});
+  const [jolt, setJolt] = useState(false);
+  const [sweepKey, setSweepKey] = useState(0);
+  const [liveText, setLiveText] = useState('');
+  const prevCurrentIdRef = useRef<string | undefined>(gameState.players[gameState.currentPlayerIndex]?.id);
+  const prevEliminatedRef = useRef<string[]>(gameState.eliminated || []);
+  const prevPileLenRef = useRef(gameState.pickupPile.length);
+  const timersRef = useRef<number[]>([]);
+  const [handEpoch, setHandEpoch] = useState(() => {
+    try { return sessionStorage.getItem(handEpochKey(myPlayerId)) ?? 'e0'; } catch { return 'e0'; }
+  });
+
+  const sound = useCallback((name: TableSound) => {
+    if (settings.soundEnabled) playTableSound(name);
+  }, [settings.soundEnabled]);
+
+  const later = useCallback((ms: number, fn: () => void) => {
+    const id = window.setTimeout(fn, ms);
+    timersRef.current.push(id);
+  }, []);
+  useEffect(() => () => { timersRef.current.forEach(id => window.clearTimeout(id)); }, []);
+
+  const flashSeat = useCallback((playerId: string | undefined, fx: SeatFx, ms = 900) => {
+    if (!playerId) return;
+    setSeatFx(prev => ({ ...prev, [playerId]: fx }));
+    later(ms, () => setSeatFx(prev => (prev[playerId] === fx ? { ...prev, [playerId]: undefined } : prev)));
+  }, [later]);
 
   const me = gameState.players.find(p => p.id === myPlayerId)!;
   const isMyTurn = gameState.players[gameState.currentPlayerIndex]?.id === myPlayerId;
@@ -157,111 +181,223 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [gameState.log.length]);
 
-  // Reset hand page when hand size changes
-  useEffect(() => {
-    setHandPage(0);
-  }, [me.hand.length]);
-
-  // Handle animations based on lastAction
-  useEffect(() => {
-    if (gameState.version !== prevVersionRef.current) {
-      const action = gameState.lastAction;
-      if (settings.particleEffects) {
-        if (action?.type === 'slam') {
-          const emoji = gameState.players.find(p => p.id === action.playerId)?.emoji || DEFAULT_EMOJI;
-          setAnimEmoji(emoji);
-          setAnimEffect('wipeout');
-          setTimeout(() => { setAnimEffect(null); setAnimEmoji(null); }, 3500);
-        } else if (action?.type === 'sparkle') {
-          const emoji = gameState.players.find(p => p.id === action.playerId)?.emoji || DEFAULT_EMOJI;
-          setAnimEmoji(emoji);
-          setAnimEffect('sparkle');
-          setTimeout(() => { setAnimEffect(null); setAnimEmoji(null); }, 1500);
-        } else if (action?.type === 'wipeout') {
-          const emoji = gameState.players.find(p => p.id === action.playerId)?.emoji || DEFAULT_EMOJI;
-          setAnimEmoji(emoji);
-          setAnimEffect('wipeout');
-          setTimeout(() => { setAnimEffect(null); setAnimEmoji(null); }, 4500);
-        } else if (action?.type === 'pickup') {
-          const emoji = gameState.players.find(p => p.id === action.playerId)?.emoji || DEFAULT_EMOJI;
-          setAnimEmoji(emoji);
-          setAnimEffect('pickup');
-          setTimeout(() => { setAnimEffect(null); setAnimEmoji(null); }, 3000);
-        } else if (action?.type === 'one-card-palace') {
-          const p = gameState.players.find(q => q.id === action.playerId);
-          setOneCardPlayerName(p?.name ?? '');
-          setOneCardPlayerEmoji(p?.emoji ?? DEFAULT_EMOJI);
-          setAnimEffect('one-card-palace');
-          if (oneCardTimerRef.current) clearTimeout(oneCardTimerRef.current);
-          oneCardTimerRef.current = setTimeout(() => {
-            setAnimEffect(null);
-            setOneCardPlayerName('');
-            setOneCardPlayerEmoji('');
-            oneCardTimerRef.current = null;
-          }, 2500);
-        }
-      }
-      if (settings.particleEffects && action?.type === 'palace-invalid' && action.cards?.[0]) {
-        const playerName = gameState.players.find(p => p.id === action.playerId)?.name ?? '';
-        setPalaceInvalidCard(action.cards[0]);
-        setPalaceInvalidPlayerName(playerName);
-        setPalaceValidCard(null);
-        const isNearMiss = !!(action.topCard && action.cards[0] &&
-          Math.abs(cardValue(action.cards[0].rank) - cardValue(action.topCard.rank)) === 1);
-        setPalaceNearMiss(isNearMiss);
-        if (settings.particleEffects) {
-          setAnimEffect('palace-invalid');
-        }
-        if (oneCardTimerRef.current) { clearTimeout(oneCardTimerRef.current); oneCardTimerRef.current = null; }
-        if (palaceValidTimerRef.current) { clearTimeout(palaceValidTimerRef.current); palaceValidTimerRef.current = null; }
-        if (palaceInvalidTimerRef.current) clearTimeout(palaceInvalidTimerRef.current);
-        palaceInvalidTimerRef.current = setTimeout(() => {
-          setAnimEffect(null);
-          setPalaceInvalidCard(null);
-          setPalaceInvalidPlayerName('');
-          setPalaceNearMiss(false);
-          palaceInvalidTimerRef.current = null;
-        }, 3200);
-      }
-      prevVersionRef.current = gameState.version;
-    }
-  }, [gameState.version, settings.particleEffects]);
-
-  // Cleanup palace-invalid, palace-valid, and one-card timers on unmount
-  useEffect(() => () => {
-    if (palaceInvalidTimerRef.current) clearTimeout(palaceInvalidTimerRef.current);
-    if (palaceValidTimerRef.current) clearTimeout(palaceValidTimerRef.current);
-    if (oneCardTimerRef.current) clearTimeout(oneCardTimerRef.current);
+  // Table width sets the size of the cards in your hand.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => setRootW(root.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(root);
+    return () => ro.disconnect();
   }, []);
 
-  // Detect valid palace face-down reveal and trigger palace-valid animEffect
+  // A new deal starts a fresh arrangement of your hand (H5 keeps it for one game).
   useEffect(() => {
-    if (!settings.particleEffects) return;
-    if (gameState.lastAction?.type !== 'play') return;
-    const actingPlayer = gameState.players.find(p => p.id === gameState.lastAction?.playerId);
-    if (!actingPlayer) return;
-    // Palace phase: hand empty and draw pile empty
-    const isPalacePhase = actingPlayer.hand.length === 0 && gameState.drawPile.length === 0;
-    // Face-down phase: all face-up cards are also gone
-    const allFaceUpGone = actingPlayer.palace.every(s => !s.faceUp);
-    if (isPalacePhase && allFaceUpGone && gameState.lastAction?.cards?.[0]) {
-      const card = gameState.lastAction.cards[0];
-      setPalaceInvalidCard(null);
-      setPalaceInvalidPlayerName('');
-      if (settings.particleEffects) {
-        setAnimEffect('palace-valid');
+    if (!isSetup) return;
+    const epoch = `e${Date.now()}`;
+    try { sessionStorage.setItem(handEpochKey(myPlayerId), epoch); } catch { /* ignore */ }
+    setHandEpoch(epoch);
+  }, [isSetup, myPlayerId]);
+
+  const fxOn = settings.particleEffects;
+  const strong = fxOn && !settings.lightEffects;
+
+  // Table effects for each move (E1–E10). Runs after paint so every seat and the pile can be found.
+  useEffect(() => {
+    if (gameState.version === prevVersionRef.current) return;
+    prevVersionRef.current = gameState.version;
+    const action = gameState.lastAction;
+    const root = rootRef.current;
+    const fx = fxRef.current;
+    const prevCurrentId = prevCurrentIdRef.current;
+    const prevPileLen = prevPileLenRef.current;
+    prevCurrentIdRef.current = gameState.players[gameState.currentPlayerIndex]?.id;
+    prevPileLenRef.current = gameState.pickupPile.length;
+    if (!action || !root || !fx) return;
+
+    const actor = gameState.players.find(p => p.id === action.playerId);
+    const emoji = actor?.emoji || DEFAULT_EMOJI;
+    const name = actor?.id === myPlayerId ? 'You' : actor?.name ?? '';
+    const pileAt = anchorCenterIn(root, 'pile');
+    const seatAt = (id?: string) => (id === myPlayerId
+      ? anchorCenterIn(root, 'my-plaque') ?? anchorCenterIn(root, 'hand')
+      : id ? anchorCenterIn(root, `seat:${id}`) : null);
+    const actorAt = seatAt(action.playerId);
+    const captionAt = pileAt ? { x: pileAt.x, y: pileAt.y + 86 } : null;
+    const say = (text: string) => setLiveText(text);
+
+    switch (action.type) {
+      case 'slam': {
+        // E1: the 10 drops, the table jolts, a shock ring, sparks and embers, the burn sweep and a wax seal.
+        say(`${name} played a 10 and burned the pile`);
+        later(420, () => {
+          if (!pileAt) return;
+          sound('slam');
+          if (strong) { setJolt(true); later(450, () => setJolt(false)); }
+          fx.ring(pileAt);
+          fx.sparks(pileAt, 46);
+          fx.embers(pileAt, 18);
+          fx.seal(pileAt, emoji);
+          if (captionAt) fx.caption(captionAt, 'Burned', 'red');
+        });
+        break;
       }
-      setPalaceValidCard(card);
-      if (palaceInvalidTimerRef.current) { clearTimeout(palaceInvalidTimerRef.current); palaceInvalidTimerRef.current = null; }
-      if (palaceValidTimerRef.current) clearTimeout(palaceValidTimerRef.current);
-      palaceValidTimerRef.current = setTimeout(() => {
-        setAnimEffect(null);
-        setPalaceValidCard(null);
-        palaceValidTimerRef.current = null;
-      }, 1500);
+      case 'sparkle': {
+        // E2: a glint, a shimmer ring and a loop arrow: play again.
+        say(`${name} played a 2 and goes again`);
+        later(380, () => {
+          if (!pileAt) return;
+          sound('chime');
+          fx.ring(pileAt, 'blue');
+          fx.glints(pileAt, 16, 70);
+          fx.loop(pileAt);
+          fx.emoji({ x: pileAt.x, y: pileAt.y - 40 }, emoji, 'pop');
+          if (captionAt) fx.caption(captionAt, 'Go again', 'blue');
+        });
+        break;
+      }
+      case 'wipeout': {
+        // E3 four of a kind, E4 steal: a light streak from the stealer, then the set shatters.
+        const isSteal = !!prevCurrentId && prevCurrentId !== action.playerId;
+        say(isSteal ? `${name} stole the turn with four of a kind` : `${name} made four of a kind and burned the pile`);
+        if (isSteal && actorAt && pileAt) fx.streak(actorAt, pileAt);
+        later(isSteal ? 380 : 420, () => {
+          if (!pileAt) return;
+          sound('shatter');
+          later(60, () => sound('slam'));
+          if (strong) { setJolt(true); later(450, () => setJolt(false)); }
+          fx.ring(pileAt);
+          fx.shards(pileAt, 36);
+          fx.sparks(pileAt, 24, ['#e9d5ff', '#c4b5fd', '#ffd27a', '#ffffff'], 8);
+          fx.emoji(pileAt, emoji, 'spin');
+          if (captionAt) fx.caption(captionAt, isSteal ? 'Stolen' : 'Four of a kind', 'gold');
+        });
+        break;
+      }
+      case 'pickup': {
+        // E5: the pile slides to the player, their seat dips, a puff of dust and a cluster of their emoji.
+        const n = prevPileLen;
+        say(`${name} picked up ${n} card${n === 1 ? '' : 's'}`);
+        sound('whoosh');
+        if (pileAt) fx.dust(pileAt, 14);
+        flashSeat(action.playerId, 'dip', 800);
+        if (actorAt) {
+          [-26, 0, 26].forEach((dx, i) => later(250 + i * 90, () => fx.emoji({ x: actorAt.x + dx, y: actorAt.y + 6 }, emoji, 'tilt', { dx: dx * 0.4, rot: dx * 0.6 })));
+        }
+        if (captionAt && n > 0) fx.caption(captionAt, `${name} ${actor?.id === myPlayerId ? 'pick' : 'picks'} up ${n}`, 'red');
+        break;
+      }
+      case 'palace-invalid': {
+        // E6: the blind card flips over red and cracks, then the pile goes to that player.
+        const card = action.cards?.[0];
+        if (card) {
+          const nearMiss = !!(action.topCard && Math.abs(cardValue(card.rank) - cardValue(action.topCard.rank)) === 1);
+          setReveal({ card, ok: false, nearMiss, key: gameState.version });
+          later(1500, () => setReveal(r => (r?.key === gameState.version ? null : r)));
+          say(`${name} flipped ${getRankDisplay(card.rank)}, which can't be played, and picks up the pile`);
+        }
+        sound('flip');
+        later(330, () => sound('thud'));
+        later(1100, () => {
+          sound('whoosh');
+          if (pileAt) fx.dust(pileAt, 12);
+          flashSeat(action.playerId, 'dip', 800);
+        });
+        if (captionAt) later(300, () => fx.caption(captionAt, `${name} ${actor?.id === myPlayerId ? 'pick' : 'picks'} up`, 'red'));
+        break;
+      }
+      case 'one-card-palace': {
+        // E8: the plaque pulses amber and their emoji hops.
+        say(`${name} ${actor?.id === myPlayerId ? 'have' : 'has'} one card left`);
+        sound('tick');
+        flashSeat(action.playerId, 'amber', 2700);
+        if (actorAt) fx.emoji({ x: actorAt.x, y: actorAt.y - 26 }, emoji, 'hop');
+        if (captionAt) fx.caption(captionAt, 'One card left', 'gold');
+        break;
+      }
+      case 'nudge': {
+        // E12: the seat shakes, a quack, and a poke.
+        const target = gameState.players[gameState.currentPlayerIndex];
+        flashSeat(target?.id, 'shake', 520);
+        const at = seatAt(target?.id);
+        if (at) fx.emoji({ x: at.x - 30, y: at.y }, '👉', 'pop');
+        break;
+      }
+    }
+
+    // E7: a good blind flip turns green and chimes.
+    if (action.type === 'play' && action.cards?.length === 1 && actor) {
+      const blind = actor.hand.length === 0 && gameState.drawPile.length === 0 && actor.palace.every(s => !s.faceUp);
+      if (blind) {
+        const card = action.cards[0];
+        setReveal({ card, ok: true, nearMiss: false, key: gameState.version });
+        later(1300, () => setReveal(r => (r?.key === gameState.version ? null : r)));
+        sound('flip');
+        later(320, () => {
+          sound('chime');
+          if (pileAt) fx.sparks(pileAt, 18, ['#bbf7d0', '#86efac', '#ffffff'], 5);
+          if (captionAt) fx.caption(captionAt, 'Safe', 'green');
+        });
+      }
+    }
+
+    // E9: someone finished: a burst of their emoji and a medal on their seat.
+    const elim = gameState.eliminated || [];
+    const prevElim = prevEliminatedRef.current;
+    prevEliminatedRef.current = elim;
+    elim.filter(id => !prevElim.includes(id)).forEach(id => {
+      const p = gameState.players.find(pl => pl.id === id);
+      const at = seatAt(id);
+      later(500, () => {
+        sound('chime');
+        if (at) fx.emojiConfetti(at, p?.emoji || DEFAULT_EMOJI, 22);
+      });
+    });
+
+    // E10: game over: a spotlight on the last player and confetti for the winner.
+    if (gameState.phase === 'finished' && gameState.loser) {
+      const loserAt = seatAt(gameState.loser);
+      later(700, () => {
+        if (loserAt) fx.spotlight(loserAt);
+        const winner = elim[0] ? gameState.players.find(p => p.id === elim[0]) : null;
+        const wAt = seatAt(winner?.id);
+        if (wAt && winner) fx.emojiConfetti(wAt, winner.emoji || DEFAULT_EMOJI, 30);
+      });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameState.lastAction, gameState.version, settings.particleEffects]);
+  }, [gameState.version]);
+
+  // Lift the game-over spotlight when a new game starts.
+  useEffect(() => {
+    if (!isFinished) fxRef.current?.spotlight(null);
+  }, [isFinished]);
+
+  // E13: emoji-only chat messages get tossed onto the felt as stickers.
+  const seenChatRef = useRef<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (!chatMessages) return;
+    if (!seenChatRef.current) {
+      // Messages already on screen when you join aren't tossed again.
+      seenChatRef.current = Object.fromEntries(Object.entries(chatMessages).map(([pid, e]) => [pid, e.msgId]));
+      return;
+    }
+    const seen = seenChatRef.current;
+    const root = rootRef.current;
+    const fx = fxRef.current;
+    for (const [pid, entry] of Object.entries(chatMessages)) {
+      if (seen[pid] === entry.msgId) continue;
+      seen[pid] = entry.msgId;
+      if (!root || !fx || !isEmojiOnly(entry.text)) continue;
+      const from = pid === myPlayerId ? anchorCenterIn(root, 'my-plaque') : anchorCenterIn(root, `seat:${pid}`);
+      const pile = anchorCenterIn(root, 'pile');
+      if (!from || !pile) continue;
+      const r = seeded(`${pid}-${entry.msgId}`);
+      const to = { x: pile.x + (r() * 2 - 1) * 150, y: clamp(pile.y + (r() * 2 - 1) * 70, 60, root.clientHeight - 60) };
+      fx.sticker(from, to, entry.text.trim());
+      sound('pop');
+    }
+  }, [chatMessages, myPlayerId, sound]);
 
   // Only clear selections when it's not setup phase in multiplayer, or when the turn changes
   useEffect(() => {
@@ -286,30 +422,47 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   useEffect(() => {
     const newNudgeCount = gameState.nudgeCount ?? 0;
     if (newNudgeCount > prevNudgeCountRef.current && isMyTurn && isPlaying) {
-      playQuack();
+      sound('quack');
     }
     prevNudgeCountRef.current = newNudgeCount;
-  }, [gameState.nudgeCount, gameState.version, isMyTurn, isPlaying]);
+  }, [gameState.nudgeCount, gameState.version, isMyTurn, isPlaying, sound]);
 
-  // Turn flash: briefly flash yellow when it becomes the human player's turn
+  // E11: when your turn starts, a light sweeps around your seat (Turn Light setting) and a soft tick.
   useEffect(() => {
-    if (!settings.turnHighlight || !isMyTurn || !isPlaying) return;
-    setTurnFlash(true);
-    const t = setTimeout(() => setTurnFlash(false), 600);
-    return () => clearTimeout(t);
-  }, [isMyTurn, isPlaying, settings.turnHighlight]);
+    if (!isMyTurn || !isPlaying) return;
+    sound('tick');
+    if (settings.turnHighlight) setSweepKey(k => k + 1);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMyTurn, isPlaying]);
 
   // AI turns for robot mode
   useEffect(() => {
     if (isMultiplayer || !isPlaying) return;
+    // A counter is a race: while you decide whether to counter, the robot holding the
+    // draw bonus can make its move first, which closes the window and keeps the game going.
+    if (isMyTurn && gameState.pendingCounter?.type === 'drawBonus') {
+      const bonusId = gameState.pendingCounter.bonusPlayerId;
+      if (bonusId === myPlayerId) return;
+      const bonusBot = gameState.players.find(p => p.id === bonusId);
+      const prof = bonusBot ? getBotProfile(bonusBot.name) : undefined;
+      // A little extra time so you get a fair shot at the counter.
+      const wait = (prof ? getRandomBotDelay(prof) : 1200) + 1500;
+      const t = setTimeout(() => {
+        try { onStateChange(aiDrawBonusMove(gameState, bonusId)); } catch (e) { console.log('AI error:', e); }
+      }, wait);
+      return () => clearTimeout(t);
+    }
     if (isMyTurn) return;
 
     // Get current player's bot profile for variable timing
     const currentPlayer = gameState.players[gameState.currentPlayerIndex];
     const botProfile = getBotProfile(currentPlayer.name);
-    const aiDelay = botProfile
+    const thinkDelay = botProfile
       ? getRandomBotDelay(botProfile)
       : Math.floor(800 + Math.random() * 800); // fallback: 800–1600ms random
+    // M8: bots wait for the last move to land (longer after a burn or a pickup).
+    const busy = ['slam', 'wipeout', 'pickup', 'palace-invalid'].includes(gameState.lastAction?.type ?? '') ? 1300 : 650;
+    const aiDelay = Math.max(thinkDelay, busy);
 
     const timer = setTimeout(() => {
       try {
@@ -317,7 +470,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
           // Profile of the player who needs to handle the counter
           const counterPlayer = gameState.players[gameState.currentPlayerIndex];
           const counterProfile = getBotProfile(counterPlayer.name);
-          const newState = aiHandleCounter(gameState, counterProfile);
+          const newState = aiHandleCounter(gameState, counterProfile, gameState.pendingCounter.bonusPlayerId !== myPlayerId);
           onStateChange(newState);
           return;
         }
@@ -389,39 +542,12 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     }
   }, [isSetup]);
 
-  const playQuack = () => {
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx() as AudioContext;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.type = 'sawtooth';
-      const t = ctx.currentTime;
-      // Quack: pitch drops sharply then a second shorter quack
-      osc.frequency.setValueAtTime(480, t);
-      osc.frequency.exponentialRampToValueAtTime(200, t + 0.08);
-      osc.frequency.setValueAtTime(420, t + 0.11);
-      osc.frequency.exponentialRampToValueAtTime(180, t + 0.22);
-      gain.gain.setValueAtTime(0, t);
-      gain.gain.linearRampToValueAtTime(0.28, t + 0.01);
-      gain.gain.setValueAtTime(0.28, t + 0.07);
-      gain.gain.linearRampToValueAtTime(0, t + 0.09);
-      gain.gain.linearRampToValueAtTime(0.18, t + 0.12);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
-      osc.start(t);
-      osc.stop(t + 0.3);
-      osc.onended = () => ctx.close();
-    } catch { /* ignore */ }
-  };
-
   const handleNudge = () => {
-    playQuack();
+    sound('quack');
     const newState = nudgeCurrentPlayer(gameState);
     onStateChange(newState);
   };
+  void handleNudge;
 
   const toggleCard = (cardId: string) => {
     setError('');
@@ -452,39 +578,62 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         if (selectedCards.length !== 3) { setError('Select exactly 3 cards'); return; }
         const newState = selectFaceDownCards(gameState, myPlayerId, selectedCards);
         setSelectedCards([]);
+        sound('snap');
         onStateChange(newState);
       } else if (me.setupPhase === 'select-faceup') {
         if (selectedCards.length !== 3) { setError('Select exactly 3 cards'); return; }
         const newState = selectFaceUpCards(gameState, myPlayerId, selectedCards);
         setSelectedCards([]);
+        sound('snap');
         onStateChange(newState);
       }
     } catch (e: any) { setError(e.message); }
   };
 
-  const handlePlay = () => {
+  /** Play these cards on the pile; a refused play shakes the pile (H4). */
+  const playIds = (ids: string[]): DropResult => {
     try {
-      if (selectedCards.length === 0) { setError('Select cards to play'); return; }
+      if (ids.length === 0) { setError('Select cards to play'); return 'invalid'; }
+      if (!((isMyTurn || hasDrawBonus) && isPlaying && !isEliminated)) {
+        throw new Error(isPlaying ? "It isn't your turn yet" : 'The game is not in play');
+      }
       let newState: GameState;
       if (hasPendingCounter) {
-        newState = playCounter(gameState, myPlayerId, selectedCards);
+        newState = playCounter(gameState, myPlayerId, ids);
       } else if (hasDrawBonus) {
-        newState = playDrawBonus(gameState, myPlayerId, selectedCards);
+        newState = playDrawBonus(gameState, myPlayerId, ids);
       } else if (gameState.waitingForBonus) {
-        newState = playBonusAction(gameState, myPlayerId, selectedCards);
+        newState = playBonusAction(gameState, myPlayerId, ids);
       } else {
-        newState = playCards(gameState, myPlayerId, selectedCards);
+        newState = playCards(gameState, myPlayerId, ids);
       }
       setSelectedCards([]);
       onStateChange(newState);
-    } catch (e: any) { setError(e.message); }
+      return 'played';
+    } catch (e: any) {
+      setError(e.message);
+      setShakeToken(t => t + 1);
+      sound('thud');
+      return 'invalid';
+    }
   };
+
+  const handlePlay = () => { playIds(selectedCards); };
+
+  // Picking up is only allowed when the pile has cards and you have no legal play.
+  const canPickUp = isPlaying && canPickUpPile(gameState, myPlayerId);
 
   const handlePickup = () => {
     try {
       const newState = pickupPile(gameState, myPlayerId);
       setSelectedCards([]);
       onStateChange(newState);
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const handleSkipBonus = () => {
+    try {
+      onStateChange(skipDrawBonus(gameState, myPlayerId));
     } catch (e: any) { setError(e.message); }
   };
 
@@ -560,23 +709,6 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     ...gameState.players.slice(myPlayerIndex + 1),
     ...gameState.players.slice(0, myPlayerIndex),
   ];
-  // Smart sort: during player's turn, playable cards first, then unplayable; otherwise rank order
-  const sortedHand = (() => {
-    const ranked = [...me.hand].sort((a, b) => a.rank - b.rank);
-    if (isMyTurn && isPlaying && source === 'hand') {
-      const playable = ranked.filter(c => playableCardIds.includes(c.id));
-      const unplayable = ranked.filter(c => !playableCardIds.includes(c.id));
-      return [...playable, ...unplayable];
-    }
-    return ranked;
-  })();
-
-  // Hand pagination: split into pages of 10 when hand is large
-  const CARDS_PER_PAGE = 10;
-  const totalHandPages = Math.ceil(sortedHand.length / CARDS_PER_PAGE);
-  const pagedHand = sortedHand.length > CARDS_PER_PAGE
-    ? sortedHand.slice(handPage * CARDS_PER_PAGE, (handPage + 1) * CARDS_PER_PAGE)
-    : sortedHand;
 
   // Chat View: the active opponent whose turn it is (skip local player)
   const chatOpponent = isPlaying
@@ -597,13 +729,57 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     ? chatOpponent.hand.length === 0 && gameState.drawPile.length === 0
     : false;
 
-  // Hand grid: fill rows first; 1 row for ≤6 cards, 2 rows for more (scroll horizontally)
-  const displayCardCount = isSetup ? me.setupCards.length : pagedHand.length;
-  const useDoubleRow = displayCardCount > 6;
-  const handGridCols = useDoubleRow ? Math.ceil(displayCardCount / 2) : Math.max(1, displayCardCount);
+  // Your hand on the table (H1): the 9 setup cards while choosing your palace, then your hand.
+  const choosingPalace = isSetup && (me.setupPhase === 'select-facedown' || me.setupPhase === 'select-faceup');
+  const handCards = choosingPalace ? me.setupCards : me.hand;
+  const handFaceDown = isSetup && me.setupPhase === 'select-facedown';
+  const handCw = Math.round(clamp(rootW * 0.15, 54, 80));
+  const zoneHeight = handCards.length > 0 ? Math.round(handCw * 1.4 + 30) : 0;
+  const handKey = choosingPalace ? `setup:${me.setupPhase}:${handEpoch}` : `palace-hand:${myPlayerId}:${handEpoch}`;
+  const setupSlotAnchors = choosingPalace
+    ? [0, 1, 2].map(i => `my-palace-${me.setupPhase === 'select-facedown' ? 'fd' : 'fu'}-${i}`)
+    : undefined;
+  const spawnFrom: 'deck' | 'pile' = gameState.lastAction?.playerId === myPlayerId
+    && (gameState.lastAction?.type === 'pickup' || gameState.lastAction?.type === 'palace-invalid') ? 'pile' : 'deck';
+  const myTurnLit = (isMyTurn || hasDrawBonus) && isPlaying;
 
-  // Pile cards for display (show up to 5 beneath top card)
-  const pileCards = gameState.pickupPile.slice(-6);
+  // F1: one plain hint on a brass plate under the pile, in place of the old status pill.
+  const topCard = gameState.pickupPile[gameState.pickupPile.length - 1];
+  const hint: TableHint | null = (() => {
+    if (isFinished) return null;
+    if (isSetup) {
+      if (me.setupPhase === 'select-facedown') return { text: `Pick 3 hidden cards for your palace (${selectedCards.length}/3)`, tone: 'turn' };
+      if (me.setupPhase === 'select-faceup') return { text: `Pick 3 cards to show face-up (${selectedCards.length}/3)`, tone: 'turn' };
+      return { text: 'Waiting for everyone to set up', tone: 'wait' };
+    }
+    if (isEliminated) return { text: "You're out safe. Enjoy the show", tone: 'good' };
+    if (hasPendingCounter) {
+      // A counter is a race with the bonus player; if they move first, it's just your turn.
+      const bonusName = gameState.players.find(p => p.id === gameState.pendingCounter!.bonusPlayerId)?.name ?? 'them';
+      return canPickUp
+        ? { text: `No counter: pick up, or wait for ${bonusName}`, tone: 'warn' }
+        : { text: `Counter now, or wait for ${bonusName}`, tone: 'warn' };
+    }
+    if (hasDrawBonus && drawBonusRank !== null) return { text: `Bonus: play your ${getRankDisplay(drawBonusRank)}s or skip`, tone: 'warn' };
+    if (isMyTurn) {
+      if (gameState.waitingForBonus) {
+        return { text: gameState.waitingForBonus.type === '2' ? 'Go again: play any card' : 'Fresh pile: play any card', tone: 'turn' };
+      }
+      if (source === 'palace-facedown') return { text: 'Flip one of your hidden palace cards', tone: 'turn' };
+      if (playableCardIds.length === 0) {
+        const n = gameState.pickupPile.length;
+        return { text: `No play: pick up ${n} card${n === 1 ? '' : 's'}`, tone: 'bad' };
+      }
+      if (!topCard || topCard.rank === 2) return { text: 'Your turn: play any card', tone: 'turn' };
+      if (topCard.rank === 7) return { text: 'Your turn: play 7 or lower', tone: 'turn' };
+      return { text: `Your turn: play ${getRankDisplay(topCard.rank)} or higher`, tone: 'turn' };
+    }
+    if (gameState.pendingCounter) {
+      const bonusName = gameState.players.find(p => p.id === gameState.pendingCounter!.bonusPlayerId)?.name;
+      return { text: `${currentPlayer?.name} may counter ${bonusName}`, tone: 'wait' };
+    }
+    return { text: `${currentPlayer?.name} is playing`, tone: 'wait' };
+  })();
 
   // Tutorial handlers
   const totalTutorialSteps = TUTORIAL_STEPS.length;
@@ -623,272 +799,14 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   };
 
   return (
-    <div className="game-table relative flex min-h-full flex-col text-white">
-      {/* Beginner mode: yellow flash overlay on player's turn */}
-      <motion.div
-        className="absolute inset-0 z-10 pointer-events-none bg-yellow-300"
-        animate={{ opacity: turnFlash ? 0.3 : 0 }}
-        transition={{ duration: 0.5 }}
-      />
-      {/* Tutorial overlay — shown during guided tutorial mode */}
-      {tutorialMode && tutorialStep > 0 && (
-        <TutorialOverlay
-          step={tutorialStep}
-          totalSteps={totalTutorialSteps}
-          onNext={handleTutorialNext}
-          onSkip={handleTutorialSkip}
-        />
-      )}
-
-      {/* Emoji waterfall — background layer, behind all game components */}
-      <AnimatePresence>
-        {(animEffect === 'wipeout' || animEffect === 'slam' || animEffect === 'sparkle') && animEmoji && (
-          <motion.div
-            key="emoji-waterfall"
-            className="absolute inset-0 z-0 pointer-events-none overflow-hidden"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.3 }}
-          >
-            {[...Array(18)].map((_, i) => (
-              <motion.div
-                key={i}
-                className="absolute text-2xl select-none"
-                style={{ left: `${(i * 5.5 + 2) % 100}%` }}
-                initial={{ y: -48, opacity: 0.85 }}
-                animate={{ y: '110vh', opacity: [0.85, 0.85, 0] }}
-                transition={{
-                  duration: 2.2 + (i % 5) * 0.4,
-                  delay: i * 0.12,
-                  ease: 'linear',
-                  opacity: { times: [0, 0.7, 1], duration: 2.2 + (i % 5) * 0.4 },
-                }}
-              >
-                {animEmoji}
-              </motion.div>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Animation overlays — on top of all game components */}
-      <AnimatePresence>
-        {animEffect === 'slam' && (
-          <motion.div
-            key="slam"
-            className="absolute inset-0 z-40 pointer-events-none flex items-center justify-center"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.3 }}
-          >
-            {/* Dust cloud */}
-            <motion.div
-              className="absolute w-48 h-48 rounded-full"
-              style={{ background: 'radial-gradient(circle, rgba(139,90,43,0.6) 0%, rgba(139,90,43,0) 70%)' }}
-              initial={{ scale: 0.2, opacity: 0 }}
-              animate={{ scale: [0.2, 2.5, 3], opacity: [0, 0.8, 0] }}
-              transition={{ duration: 3.5, ease: 'easeOut' }}
-            />
-            <motion.div
-              className="absolute w-32 h-32 rounded-full"
-              style={{ background: 'radial-gradient(circle, rgba(200,150,50,0.5) 0%, transparent 70%)' }}
-              initial={{ scale: 0.5, opacity: 0 }}
-              animate={{ scale: [0.5, 2, 2.5], opacity: [0, 0.6, 0] }}
-              transition={{ duration: 2.5, ease: 'easeOut', delay: 0.2 }}
-            />
-            {/* Slam text */}
-            <motion.div
-              className="text-4xl font-black text-red-500 z-10"
-              style={{ textShadow: '0 0 20px rgba(255,0,0,0.5)' }}
-              initial={{ scale: 3, opacity: 0, rotate: -10 }}
-              animate={{ scale: [3, 1, 1.1, 1], opacity: [0, 1, 1, 0], rotate: [-10, 0, 2, 0] }}
-              transition={{ duration: 3.5, times: [0, 0.15, 0.5, 1] }}
-            >
-              SLAM!
-            </motion.div>
-          </motion.div>
-        )}
-        {animEffect === 'sparkle' && (
-          <motion.div
-            key="sparkle"
-            className="absolute inset-0 z-40 pointer-events-none flex items-center justify-center"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            {[...Array(12)].map((_, i) => (
-              <motion.div
-                key={i}
-                className="absolute w-2 h-2 rounded-full"
-                style={{
-                  background: ['#FFD700', '#FF69B4', '#00BFFF', '#FF6347', '#7CFC00', '#FF00FF'][i % 6],
-                  left: '50%', top: '45%',
-                }}
-                initial={{ x: 0, y: 0, scale: 0, opacity: 1 }}
-                animate={{
-                  x: Math.cos((i / 12) * Math.PI * 2) * (60 + Math.random() * 40),
-                  y: Math.sin((i / 12) * Math.PI * 2) * (60 + Math.random() * 40),
-                  scale: [0, 1.5, 0],
-                  opacity: [1, 1, 0],
-                }}
-                transition={{ duration: 1.5, ease: 'easeOut' }}
-              />
-            ))}
-            <motion.div
-              className="text-2xl font-black text-yellow-300"
-              style={{ textShadow: '0 0 15px rgba(255,215,0,0.6)' }}
-              initial={{ scale: 0, opacity: 0 }}
-              animate={{ scale: [0, 1.3, 1], opacity: [0, 1, 0] }}
-              transition={{ duration: 1.5 }}
-            >
-              ✨
-            </motion.div>
-          </motion.div>
-        )}
-        {animEffect === 'wipeout' && (
-          <motion.div
-            key="wipeout"
-            className="absolute inset-0 z-40 pointer-events-none flex items-center justify-center"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            <motion.div
-              className="text-3xl font-black text-orange-400"
-              style={{ textShadow: '0 0 20px rgba(255,165,0,0.5)' }}
-              initial={{ scale: 0, opacity: 0, rotate: -15 }}
-              animate={{ scale: [0, 1.2, 1], opacity: [0, 1, 0], rotate: [-15, 5, 0] }}
-              transition={{ duration: 4.5, times: [0, 0.2, 1] }}
-            >
-              WIPEOUT!
-            </motion.div>
-          </motion.div>
-        )}
-        {animEffect === 'pickup' && animEmoji && (
-          <motion.div
-            key="pickup"
-            className="absolute inset-0 z-40 pointer-events-none flex items-center justify-center"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            <motion.div
-              className="text-3xl font-black text-blue-400 z-10"
-              style={{ textShadow: '0 0 20px rgba(96,165,250,0.6)' }}
-              initial={{ scale: 0, opacity: 0, rotate: 10 }}
-              animate={{ scale: [0, 1.2, 1], opacity: [0, 1, 0], rotate: [10, -5, 0] }}
-              transition={{ duration: 3.0, times: [0, 0.2, 1] }}
-            >
-              Pick Up!
-            </motion.div>
-            {/* Emoji orbiting around the banner */}
-            {[...Array(6)].map((_, i) => {
-              const angle = (i / 6) * Math.PI * 2;
-              const rx = 80;
-              const ry = 50;
-              return (
-                <motion.div
-                  key={i}
-                  className="absolute text-2xl select-none"
-                  style={{ left: '50%', top: '50%' }}
-                  initial={{ x: -12, y: -12, opacity: 0 }}
-                  animate={{
-                    x: [
-                      Math.cos(angle) * rx - 12,
-                      Math.cos(angle + Math.PI * 2 / 3) * rx - 12,
-                      Math.cos(angle + Math.PI * 4 / 3) * rx - 12,
-                      Math.cos(angle + Math.PI * 2) * rx - 12,
-                    ],
-                    y: [
-                      Math.sin(angle) * ry - 12,
-                      Math.sin(angle + Math.PI * 2 / 3) * ry - 12,
-                      Math.sin(angle + Math.PI * 4 / 3) * ry - 12,
-                      Math.sin(angle + Math.PI * 2) * ry - 12,
-                    ],
-                    opacity: [0, 1, 1, 0],
-                  }}
-                  transition={{ duration: 3.0, ease: 'linear', delay: i * 0.05 }}
-                >
-                  {animEmoji}
-                </motion.div>
-              );
-            })}
-          </motion.div>
-        )}
-
-        {animEffect === 'one-card-palace' && (
-          <motion.div
-            key="one-card-palace"
-            className="absolute inset-0 z-40 pointer-events-none flex flex-col items-center justify-center gap-2"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.25 }}
-          >
-            {/* Amber radial glow backdrop */}
-            <motion.div
-              className="absolute inset-0"
-              style={{ background: 'radial-gradient(ellipse at center, rgba(234,179,8,0.20) 0%, transparent 68%)' }}
-            />
-            {/* Player emoji */}
-            <motion.div
-              className="text-5xl z-10"
-              initial={{ scale: 0.3, opacity: 0 }}
-              animate={{ scale: [0.3, 1.3, 1, 1], opacity: [0, 1, 1, 0] }}
-              transition={{ duration: 2.5, times: [0, 0.18, 0.55, 1] }}
-            >
-              {oneCardPlayerEmoji}
-            </motion.div>
-            {/* "1 CARD LEFT!" text */}
-            <motion.div
-              className="text-4xl font-black text-yellow-400 z-10 tracking-wide"
-              style={{ textShadow: '0 0 24px rgba(234,179,8,0.9), 0 0 48px rgba(234,179,8,0.4)' }}
-              initial={{ scale: 2.8, opacity: 0, rotate: -5 }}
-              animate={{ scale: [2.8, 1, 1.05, 1], opacity: [0, 1, 1, 0], rotate: [-5, 0, 1, 0] }}
-              transition={{ duration: 2.5, times: [0, 0.14, 0.50, 1] }}
-            >
-              1 CARD LEFT!
-            </motion.div>
-            {/* Player name subtitle */}
-            <motion.div
-              className="text-base text-amber-200 font-semibold z-10"
-              animate={{ opacity: [0, 1, 1, 0] }}
-              transition={{ duration: 2.5, times: [0, 0.14, 0.72, 1] }}
-            >
-              {oneCardPlayerName}
-            </motion.div>
-          </motion.div>
-        )}
-
-      </AnimatePresence>
-
-      {/* Debug overlay */}
-      {settings.debugMode && (
-        <div className="absolute top-0 right-0 z-50 bg-black/80 text-green-300 text-[9px] font-mono p-2 max-w-48 pointer-events-none">
-          <div className="font-bold text-yellow-400 mb-1">DEBUG</div>
-          <div>v{gameState.version}</div>
-          <div>phase: {gameState.phase}</div>
-          <div>turn: {gameState.players[gameState.currentPlayerIndex]?.name}</div>
-          <div>pile: {gameState.pickupPile.length}</div>
-          <div>draw: {gameState.drawPile.length}</div>
-          <div>discard: {gameState.discardPile.length}</div>
-          {gameState.waitingForBonus && <div>bonus: {gameState.waitingForBonus.type}</div>}
-          {gameState.pendingCounter && <div>counter: {gameState.pendingCounter.type}</div>}
-          {gameState.drawBonus && <div>drawBonus: {gameState.drawBonus.playerId}</div>}
-          {(gameState.eliminated || []).length > 0 && (
-            <div>elim: {(gameState.eliminated || []).length}</div>
-          )}
-        </div>
-      )}
-
-      {/* Help modal */}
-      {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
-
-      {/* Settings modal */}
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
-
+    <MotionConfig reducedMotion="user">
+    <div
+      ref={rootRef}
+      className={`game-table relative flex min-h-full flex-col text-white${settings.tableTilt ? ' table-tilt' : ''}${jolt ? ' is-jolt' : ''}`}
+      data-felt={settings.feltColor}
+      data-dragging={dragState !== 'idle' ? 'true' : undefined}
+    >
+      <div className="table-content">
       {/* Chat View — floating opponent overlay */}
       {isPlaying && chatMode && chatOpponent && (
         <div
@@ -984,138 +902,36 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         <OpponentArc
           opponents={opponents}
           currentPlayerId={isPlaying ? currentPlayer?.id : undefined}
+          thinkingId={isPlaying && !isMultiplayer && !isMyTurn ? currentPlayer?.id : undefined}
           isSetup={isSetup}
           eliminated={gameState.eliminated}
           deferredSetup={deferredSetup}
           chatMessages={chatMessages}
+          seatFx={seatFx}
         />
       )}
 
-      {/* Middle area: piles + log */}
-      <div className={`relative z-[1] flex-1 flex flex-col items-center ${chatMode ? 'justify-end' : 'justify-center'} gap-2 px-3 py-2 shrink-0 overflow-visible`}>
-        {/* Piles - larger */}
-        <div className="table-piles flex items-center gap-4 sm:gap-6">
-          <CardStack count={gameState.drawPile.length} label="Draw" />
-          {/* Pile with visible cards underneath */}
-          <div className="flex flex-col items-center gap-1">
-            <div className="relative w-16 h-24">
-              {pileCards.map((card, i) => {
-                const isTop = i === pileCards.length - 1;
-                const rot = isTop ? 0 : getCardRotation(card.id, 12);
-                const offsetY = isTop ? 0 : (pileCards.length - 1 - i) * 1;
-                return (
-                  <motion.div
-                    key={card.id}
-                    className="absolute inset-0 flex items-center justify-center"
-                    style={{
-                      zIndex: i,
-                      transform: `rotate(${rot}deg) translateY(${offsetY}px)`,
-                    }}
-                    initial={isTop ? { y: 80, opacity: 0, scale: 0.8 } : false}
-                    animate={isTop ? { y: 0, opacity: 1, scale: 1 } : undefined}
-                    transition={{ duration: 0.5, ease: 'easeOut' }}
-                  >
-                    <PileCard card={card} />
-                  </motion.div>
-                );
-              })}
-              {pileCards.length === 0 && !palaceInvalidCard && !palaceValidCard && (
-                <div className="w-16 h-24 rounded-lg border-2 border-dashed border-green-600 flex items-center justify-center">
-                  <span className="text-green-500 text-xs">Empty</span>
-                </div>
-              )}
-              {/* Palace-invalid: animate the revealed card at the pile position */}
-              {animEffect === 'palace-invalid' && palaceInvalidCard && (
-                <motion.div
-                  key="palace-invalid-pile"
-                  className="absolute inset-0 flex items-center justify-center"
-                  style={{ zIndex: 10 }}
-                  animate={{
-                    scale: [0.5, 1.08, 1],
-                    opacity: [0, 1, 1, 0],
-                    x: [0, 0, 0, -14, 14, -14, 14, -7, 0],
-                  }}
-                  transition={{
-                    scale: { duration: 0.4, times: [0, 0.4, 1] },
-                    opacity: { duration: 3.2, times: [0, 0.05, 0.85, 1] },
-                    x: { duration: 1.3, times: [0, 0.12, 0.22, 0.38, 0.52, 0.64, 0.76, 0.88, 1] },
-                  }}
-                >
-                  <div className="relative">
-                    <PileCard card={palaceInvalidCard} />
-                    {/* Red tint overlay */}
-                    <motion.div
-                      className="absolute inset-0 rounded-lg pointer-events-none"
-                      animate={{ opacity: [0, 0, 0.65, 0.65, 0] }}
-                      transition={{ duration: 3.2, times: [0, 0.05, 0.12, 0.85, 1] }}
-                      style={{
-                        background: 'rgba(220, 38, 38, 0.65)',
-                        boxShadow: '0 0 20px 6px rgba(220, 38, 38, 0.7)',
-                      }}
-                    />
-                    {/* Near-miss monkey face */}
-                    {palaceNearMiss && (
-                      <motion.div
-                        className="absolute -top-5 -right-4 text-2xl select-none pointer-events-none"
-                        initial={{ scale: 0, rotate: -30, opacity: 0 }}
-                        animate={{ scale: [0, 1.4, 1], rotate: [-30, 10, 0], opacity: [0, 1, 1, 0] }}
-                        transition={{ duration: 3.0, times: [0, 0.15, 0.3, 1] }}
-                      >
-                        🙈
-                      </motion.div>
-                    )}
-                  </div>
-                </motion.div>
-              )}
-              {/* Palace-valid: animate the successfully played face-down card with a green grow effect */}
-              {animEffect === 'palace-valid' && palaceValidCard && (
-                <motion.div
-                  key="palace-valid-pile"
-                  className="absolute inset-0 flex items-center justify-center"
-                  style={{ zIndex: 10 }}
-                  animate={{
-                    scale: [0.4, 1.15, 1],
-                    opacity: [0, 1, 1, 0],
-                  }}
-                  transition={{
-                    scale: { duration: 0.45, times: [0, 0.4, 1] },
-                    opacity: { duration: 1.5, times: [0, 0.08, 0.75, 1] },
-                  }}
-                >
-                  <div className="relative">
-                    <PileCard card={palaceValidCard} />
-                    {/* Green tint overlay */}
-                    <motion.div
-                      className="absolute inset-0 rounded-lg pointer-events-none"
-                      animate={{ opacity: [0, 0, 0.55, 0.55, 0] }}
-                      transition={{ duration: 1.5, times: [0, 0.05, 0.15, 0.75, 1] }}
-                      style={{
-                        background: 'rgba(34, 197, 94, 0.55)',
-                        boxShadow: '0 0 20px 6px rgba(34, 197, 94, 0.7)',
-                      }}
-                    />
-                    {/* Safe! label */}
-                    <motion.div
-                      className="absolute -bottom-7 left-1/2 -translate-x-1/2 text-green-300 text-xs font-bold whitespace-nowrap"
-                      animate={{ opacity: [0, 1, 1, 0] }}
-                      transition={{ duration: 1.5, times: [0, 0.1, 0.75, 1] }}
-                    >
-                      ✅ Safe!
-                    </motion.div>
-                  </div>
-                </motion.div>
-              )}
-            </div>
-            <span className="text-[10px] text-green-300">
-              Pile ({gameState.pickupPile.length})
-            </span>
-          </div>
-          <CardStack count={gameState.discardPile.length} label="Discard" />
-        </div>
+      {/* The middle of the table: deck, pile, burn pile and the hint plate */}
+      <div className={`relative flex-1 flex flex-col items-center ${chatMode ? 'justify-end' : 'justify-center'} gap-2 px-3 py-3 shrink-0 overflow-visible`}>
+        <TableCenter
+          rootRef={rootRef}
+          state={gameState}
+          myPlayerId={myPlayerId}
+          dropState={dragState}
+          shakeToken={shakeToken}
+          hint={hint}
+          canDrop={canPlay}
+          reveal={reveal}
+          sound={sound}
+        />
 
-        {/* Status */}
-        <div className="text-center">
-          {isFinished && (
+        {isFinished && (
+          <motion.div
+            className="w-full"
+            initial={{ y: 60, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ type: 'spring', stiffness: 180, damping: 22, delay: 0.9 }}
+          >
             <GameEndLeaderboard
               gameState={gameState}
               myPlayerId={myPlayerId}
@@ -1123,40 +939,8 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
               onNext={() => setLeaderboardPhase('alltime')}
               onHome={() => navigate('/')}
             />
-          )}
-          {isPlaying && !isFinished && (
-            <div className={`text-sm font-medium px-3 py-1 rounded-full ${animEffect === 'palace-invalid' ? 'bg-red-900/40 text-red-300' : animEffect === 'palace-valid' ? 'bg-green-900/40 text-green-300' : animEffect === 'one-card-palace' ? 'bg-yellow-500/30 text-yellow-200' : (isMyTurn || hasDrawBonus) ? 'bg-yellow-500/30 text-yellow-200' : 'bg-white/10 text-green-200'}`}>
-              {animEffect === 'one-card-palace'
-                ? `⚠️ ${oneCardPlayerName}: 1 card left!`
-                : animEffect === 'palace-invalid'
-                ? `❌ ${palaceInvalidPlayerName} picks up the pile!`
-                : animEffect === 'palace-valid'
-                  ? '✅ Safe! Face-down card played successfully!'
-                  : isEliminated
-                  ? "You're safe! Watching..."
-                  : hasPendingCounter
-                    ? 'Counter! Play to counter or pick up pile'
-                    : hasDrawBonus
-                      ? `Bonus! Play your ${getRankDisplay(drawBonusRank!)}s`
-                      : isMyTurn
-                        ? (gameState.waitingForBonus
-                          ? `Bonus action (${gameState.waitingForBonus.type === '2' ? 'play a card' : 'start new pile'})`
-                          : 'Your turn!')
-                        : gameState.pendingCounter && !isMyTurn
-                          ? `${currentPlayer?.name} may counter ${gameState.players.find(p => p.id === gameState.pendingCounter!.bonusPlayerId)?.name}'s bonus`
-                          : `${currentPlayer?.name}'s turn`}
-            </div>
-          )}
-          {isSetup && (
-            <div className="text-sm text-green-200">
-              {me.setupPhase === 'select-facedown'
-                ? 'Select 3 cards for face-down palace (blind pick)'
-                : me.setupPhase === 'select-faceup'
-                ? 'Select 3 cards for face-up palace'
-                : 'Waiting for others to set up...'}
-            </div>
-          )}
-        </div>
+          </motion.div>
+        )}
 
         {/* Action Log (debug mode only) */}
         {settings.debugMode && (
@@ -1181,63 +965,36 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         )}
 
         {error && (
-          <div className="text-red-400 text-xs bg-red-900/40 px-3 py-1 rounded">{error}</div>
+          <div className="text-red-200 text-xs bg-red-950/70 border border-red-400/40 px-3 py-1 rounded-lg" role="alert">{error}</div>
         )}
       </div>
 
-      {/* Chat View toggle + Chat button — shown above My area during play */}
-      {isPlaying && (
-        <div className="relative z-[1] flex items-center justify-between px-3 py-1 shrink-0">
-          {/* Local player chat bubble */}
-          <div className="relative flex items-center">
-            {isMultiplayer && chatMessages?.[myPlayerId] && (
-              <div className="relative">
-                <ChatBubble
-                  text={chatMessages[myPlayerId].text}
-                  msgId={chatMessages[myPlayerId].msgId}
-                  position="above"
-                />
-                <span className="text-[10px] font-bold text-green-200">{me.emoji || DEFAULT_EMOJI} {me.name}</span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-      {/* Toolbar row — always visible above My area */}
-      <div className="relative z-[1] flex justify-end items-center gap-1.5 px-3 py-1 shrink-0">
-        {/* Chat panel toggle — multiplayer only */}
+      {/* Toolbar: chat, help, settings and the opponent view */}
+      <div className="relative z-[3] flex justify-end items-center gap-1.5 px-3 py-1 shrink-0">
         {isMultiplayer && onSendChat && (
           <button
             onClick={() => setShowChatPanel(v => !v)}
             title="Chat"
-            className={`w-7 h-7 flex items-center justify-center rounded-lg transition-all active:scale-90 shrink-0 ${
-              showChatPanel ? 'bg-blue-500 text-white' : 'bg-white/10 text-green-300 hover:bg-white/20'
-            }`}
+            aria-label="Chat"
+            aria-pressed={showChatPanel}
+            className="table-tool"
           >
             <MessageCircle className="w-4 h-4" />
           </button>
         )}
-        <button
-          onClick={() => setShowHelp(true)}
-          title="How to Play"
-          className="w-7 h-7 flex items-center justify-center rounded-lg bg-white/10 text-green-300 hover:bg-white/20 transition-all active:scale-90"
-        >
+        <button onClick={() => setShowHelp(true)} title="How to Play" aria-label="How to play" className="table-tool">
           <HelpCircle className="w-4 h-4" />
         </button>
-        <button
-          onClick={() => setShowSettings(true)}
-          title="Settings"
-          className="w-7 h-7 flex items-center justify-center rounded-lg bg-white/10 text-green-300 hover:bg-white/20 transition-all active:scale-90"
-        >
+        <button onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings" className="table-tool">
           <Settings className="w-4 h-4" />
         </button>
         {isPlaying && (
           <button
             onClick={() => setChatMode(v => !v)}
             title={chatMode ? 'Hide opponent view' : 'Show opponent view'}
-            className={`w-7 h-7 flex items-center justify-center rounded-lg transition-all active:scale-90 ${
-              chatMode ? 'bg-purple-500 text-white' : 'bg-white/10 text-green-300 hover:bg-white/20'
-            }`}
+            aria-label={chatMode ? 'Hide opponent view' : 'Show opponent view'}
+            aria-pressed={chatMode}
+            className="table-tool"
           >
             <Video className="w-4 h-4" />
           </button>
@@ -1329,13 +1086,29 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         )}
       </AnimatePresence>
 
-      {/* My area - highlighted when my turn or draw bonus available */}
-      <div className={`local-table-seat relative z-[1] shrink-0 p-2 space-y-2 transition-all duration-300 overflow-visible ${
-        (isMyTurn || hasDrawBonus) && isPlaying ? 'bg-yellow-500/15 ring-1 ring-yellow-400/50 ring-inset' : 'bg-black/20'
-      }`}>
-        {/* My Palace - centered during setup/active, hidden when empty during play */}
+      {/* Your seat: plaque, palace on the felt, then your hand (H1–H11) */}
+      <div
+        className={`local-table-seat relative z-[1] shrink-0 px-2 pt-2 flex flex-col gap-1.5 overflow-visible${myTurnLit ? ' is-turn' : ''}`}
+        data-fx={seatFx[myPlayerId]}
+      >
+        {sweepKey > 0 && myTurnLit && <span key={sweepKey} className="seat-sweep" aria-hidden="true" />}
+        <div className="relative flex justify-center">
+          <div className="seat-plaque my-plaque" data-anchor="my-plaque">
+            {isMultiplayer && chatMessages?.[myPlayerId] && (
+              <ChatBubble text={chatMessages[myPlayerId].text} msgId={chatMessages[myPlayerId].msgId} position="above" />
+            )}
+            <span className="seat-plaque-emoji" aria-hidden="true">{me.emoji || playerEmoji || DEFAULT_EMOJI}</span>
+            <span className="truncate">{me.name}</span>
+            {formatStatsText(me.stats) && <span className="text-[10px] text-amber-900/80">{formatStatsText(me.stats)}</span>}
+          </div>
+        </div>
+
         {showPalace && (
-          <div className="flex justify-center overflow-visible">
+          <div
+            className={`my-palace-plane palace-drop flex justify-center overflow-visible pt-1${dragState === 'over-palace' ? ' is-active' : ''}`}
+            data-drop={choosingPalace ? 'palace' : undefined}
+            data-anchor="my-palace"
+          >
             <PalaceDisplay
               palace={me.palace}
               isCurrentPlayer={canPlay}
@@ -1344,189 +1117,82 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
               selectedCards={selectedCards}
               onCardClick={(card) => toggleCard(card.id)}
               onFaceDownClick={handleFaceDownPlay}
-              playerName={(isMyTurn || hasDrawBonus) && isPlaying ? `⭐ ${me.name}'s Palace` : `${me.name}'s Palace`}
-              statsText={formatStatsText(me.stats)}
+              size="small"
               centered
               showRotation
+              showEmptySlots={isSetup}
+              anchorPrefix="my-palace"
               playableCardIds={source === 'palace-faceup' ? playableCardIds : undefined}
               isGameOver={isFinished}
             />
           </div>
         )}
+
         {/* Reveal remaining face-down palace cards when game ends */}
         {isFinished && me.palace.some(s => s.faceDown !== null) && (
           <div className="flex justify-center">
             <button
-              onClick={() => onStateChange(revealFaceDownCards(gameState, myPlayerId))}
-              className="px-4 py-1.5 bg-indigo-600/80 text-white rounded-lg font-bold text-sm hover:bg-indigo-500 active:scale-95 transition-all"
+              onClick={() => { sound('flip'); onStateChange(revealFaceDownCards(gameState, myPlayerId)); }}
+              className="table-action table-action--ghost"
             >
-              Reveal Remaining Cards
+              Reveal my hidden cards
             </button>
           </div>
         )}
 
-        {/* My Hand / Setup Cards - 2-row grid */}
-        <div className="flex flex-col items-center gap-1 overflow-visible">
-          {/* Setup label row (only shown during setup phase) */}
-          {isSetup && (
-            <div className="flex items-center justify-between w-full px-1">
-              <div className="w-7" />
-              <div className="flex-1 flex justify-center">
-                <span className="text-[10px] text-green-300 font-medium">
-                  {me.setupPhase === 'select-facedown'
-                    ? 'Your 9 cards (pick 3 blindly)'
-                    : me.setupPhase === 'select-faceup'
-                    ? 'Pick 3 for palace face-up'
-                    : 'Setup complete'}
-                </span>
-              </div>
-              {/* Spacer to balance the layout */}
-              <div className="w-7" />
-            </div>
-          )}
-          {isPlaying && source !== 'hand' && me.hand.length === 0 && (
-            <span className="text-green-400 text-xs italic py-1">
-              {getSourceStatusLabel(source, isEliminated, myPlayerId, gameState.eliminated || [])}
-            </span>
-          )}
-          <div className="local-table-hand overflow-visible w-full">
-            <div
-              className="grid justify-center gap-1 pt-4 pb-0.5 mx-auto"
-              style={{
-                gridAutoFlow: 'row',
-                gridTemplateRows: useDoubleRow ? 'repeat(2, auto)' : 'auto',
-                gridTemplateColumns: `repeat(${handGridCols}, minmax(0, 3.5rem))`,
-              }}
-            >
-            {isSetup && me.setupPhase === 'select-facedown' && me.setupCards.map(card => {
-              const isSelected = selectedCards.includes(card.id);
-              const selRotation = isSelected ? getCardRotation(card.id + '-sel', 10) : 0;
-              return (
-                <motion.div
-                  key={card.id}
-                  animate={{ rotate: selRotation, y: isSelected ? -8 : 0 }}
-                  transition={{ duration: 0.15 }}
-                >
-                  <PlayingCard
-                    faceDown
-                    small
-                    selected={isSelected}
-                    onClick={() => toggleCard(card.id)}
-                  />
-                </motion.div>
-              );
-            })}
-            {isSetup && me.setupPhase === 'select-faceup' && me.setupCards.map(card => {
-              const isSelected = selectedCards.includes(card.id);
-              const selRotation = isSelected ? getCardRotation(card.id + '-sel', 10) : 0;
-              return (
-                <motion.div
-                  key={card.id}
-                  animate={{ rotate: selRotation, y: isSelected ? -8 : 0 }}
-                  transition={{ duration: 0.15 }}
-                >
-                  <PlayingCard
-                    card={card}
-                    small
-                    selected={isSelected}
-                    onClick={() => toggleCard(card.id)}
-                  />
-                </motion.div>
-              );
-            })}
-            {isPlaying && source === 'hand' && pagedHand.map(card => {
-              const isPlayable = playableCardIds.includes(card.id);
-              const isSelected = selectedCards.includes(card.id);
-              const selRotation = isSelected ? getCardRotation(card.id + '-sel', 5) : 0;
-              return (
-                <motion.div
-                  key={card.id}
-                  animate={{ rotate: selRotation, y: isSelected ? -8 : 0 }}
-                  transition={{ duration: 0.15 }}
-                >
-                  <PlayingCard
-                    card={card}
-                    small
-                    selected={isSelected}
-                    onClick={canPlay && isPlayable ? () => toggleCard(card.id) : undefined}
-                    highlight={canPlay && isPlayable}
-                    disabled={canPlay ? !isPlayable : !canPlay}
-                  />
-                </motion.div>
-              );
-            })}
-            </div>
-          </div>
-          {/* Hand pagination arrows */}
-          {isPlaying && source === 'hand' && totalHandPages > 1 && (
-            <div className="flex items-center justify-center gap-3 py-1">
-              <button
-                onClick={() => setHandPage(p => Math.max(0, p - 1))}
-                disabled={handPage === 0}
-                className="w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 transition-all active:scale-90"
-              >
-                <ChevronLeft className="w-4 h-4 text-green-300" />
-              </button>
-              <span className="text-[10px] text-green-200 font-medium">
-                {handPage + 1} / {totalHandPages}
-              </span>
-              <button
-                onClick={() => setHandPage(p => Math.min(totalHandPages - 1, p + 1))}
-                disabled={handPage >= totalHandPages - 1}
-                className="w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 transition-all active:scale-90"
-              >
-                <ChevronRight className="w-4 h-4 text-green-300" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Hand count chip - below hand cards, above action buttons */}
-        {isPlaying && source === 'hand' && (
-          <div className="flex justify-center">
-            <span className="bg-white/15 text-green-200 px-2 py-px rounded-full text-[10px] font-medium">
-              Hand ({me.hand.length})
-            </span>
-          </div>
+        {isPlaying && source !== 'hand' && me.hand.length === 0 && (
+          <span className="text-center text-amber-100/80 text-xs italic">
+            {getSourceStatusLabel(source, isEliminated, myPlayerId, gameState.eliminated || [])}
+          </span>
         )}
 
-        {/* Action buttons - below hand */}
+        {/* The hand zone reserves room for the fan; the cards themselves live in the table layer. */}
+        <div
+          ref={zoneRef}
+          className={`hand-zone${dragState === 'dragging' ? ' is-drop-over' : ''}`}
+          data-anchor="hand"
+          data-drop="hand"
+          style={{ height: zoneHeight }}
+          aria-label={handCards.length ? `Your hand, ${handCards.length} cards. Use arrow keys to move between cards, Enter to select, P to play, Shift and arrows to reorder.` : undefined}
+          role={handCards.length ? 'group' : undefined}
+        />
+        <div ref={setToolsEl} className="flex justify-center min-h-0" />
+
+        {/* Action chips (F2) */}
         {isPlaying && !isFinished && !isEliminated && (
-          <div className="flex flex-wrap gap-2 justify-center pt-1">
+          <div className="flex flex-wrap gap-2 justify-center">
             {canPlay && (
               <>
                 <button
                   onClick={handlePlay}
                   disabled={selectedCards.length === 0}
-                  className="min-h-11 px-4 py-1.5 bg-yellow-500 text-black rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-yellow-400 active:scale-95 transition-all"
+                  className="table-action table-action--gold"
                 >
-                  Play
+                  {selectedCards.length > 1 ? `Play ${selectedCards.length}` : 'Play'}
                 </button>
-                {hasPendingCounter && gameState.pendingCounter?.type === 'drawBonus' && (
-                  <button
-                    onClick={handlePickup}
-                    className="min-h-11 px-4 py-1.5 bg-red-600 text-white rounded-lg font-bold text-sm hover:bg-red-500 active:scale-95 transition-all"
-                  >
-                    Pick Up
+                {hasPendingCounter && gameState.pendingCounter?.type === 'drawBonus' && canPickUp && (
+                  <button onClick={handlePickup} className="table-action table-action--red">
+                    Pick up {gameState.pickupPile.length}
                   </button>
                 )}
-                {!gameState.waitingForBonus && !hasDrawBonus && !hasPendingCounter && (
+                {hasDrawBonus && !hasPendingCounter && (
+                  <button onClick={handleSkipBonus} className="table-action table-action--ghost">
+                    Skip
+                  </button>
+                )}
+                {!gameState.waitingForBonus && !hasDrawBonus && !hasPendingCounter && canPickUp && (
                   <button
                     onClick={handlePickup}
-                    disabled={playableCardIds.length > 0}
-                    className="min-h-11 px-4 py-1.5 bg-red-600 text-white rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-red-500 active:scale-95 transition-all"
+                    className="table-action table-action--red"
                   >
-                    Pick Up
+                    Pick up {gameState.pickupPile.length}
                   </button>
                 )}
               </>
             )}
             {myStealCards && (
-              <button
-                onClick={handleSteal}
-                className="min-h-11 px-4 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-sm animate-pulse hover:bg-purple-500 active:scale-95 transition-all"
-              >
-                Steal! (4 of a kind)
+              <button onClick={handleSteal} className="table-action table-action--purple">
+                Steal with four of a kind
               </button>
             )}
           </div>
@@ -1534,20 +1200,13 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
         {/* New Game buttons - multiplayer, shown when game is finished */}
         {isFinished && isMultiplayer && (
-          <div className="flex gap-2 justify-center pt-1">
+          <div className="flex gap-2 justify-center">
             {isHost ? (
-              <button
-                onClick={handleNewGame}
-                className="px-5 py-2 bg-yellow-500 text-black rounded-lg font-bold text-sm hover:bg-yellow-400 active:scale-95 transition-all"
-              >
+              <button onClick={handleNewGame} className="table-action table-action--gold">
                 🔄 New Game
               </button>
             ) : (
-              <button
-                onClick={handleRequestNewGame}
-                disabled={hasRequestedNewGame}
-                className="px-5 py-2 bg-blue-600 text-white rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-blue-500 active:scale-95 transition-all"
-              >
+              <button onClick={handleRequestNewGame} disabled={hasRequestedNewGame} className="table-action table-action--ghost">
                 {hasRequestedNewGame ? '✓ Requested' : '🔄 Request New Game'}
               </button>
             )}
@@ -1555,165 +1214,79 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         )}
 
         {isSetup && me.setupPhase !== 'done' && (
-          <div className="flex justify-center pt-1">
+          <div className="flex justify-center">
             <button
               onClick={handleConfirmSetup}
               disabled={selectedCards.length !== 3}
-              className="min-h-11 px-6 py-2 bg-yellow-500 text-black rounded-lg font-bold text-sm disabled:opacity-40 hover:bg-yellow-400 active:scale-95 transition-all"
+              className="table-action table-action--gold"
             >
-              Confirm Selection ({selectedCards.length}/3)
+              Confirm palace ({selectedCards.length}/3)
             </button>
           </div>
         )}
+        <div className="pb-1" />
       </div>
-    </div>
-  );
-}
-
-// Pile card - larger display
-function PileCard({ card }: { card: Card }) {
-  const color = getSuitColor(card.suit);
-  const isRed = color === 'red';
-  return (
-    <div className={`w-16 h-24 rounded-lg border-2 bg-white flex flex-col items-start justify-between p-1 shadow-md border-gray-300`}>
-      <div className={`text-sm font-bold leading-none ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-        {getRankDisplay(card.rank)}
       </div>
-      <div className={`self-center text-xl ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-        {getSuitSymbol(card.suit)}
-      </div>
-      <div className={`text-sm font-bold leading-none self-end rotate-180 ${isRed ? 'text-red-600' : 'text-gray-900'}`}>
-        {getRankDisplay(card.rank)}
-      </div>
-    </div>
-  );
-}
 
-function OpponentArc({ opponents, currentPlayerId, isSetup, eliminated = [], deferredSetup, chatMessages }: {
-  opponents: Player[];
-  currentPlayerId?: string;
-  isSetup: boolean;
-  eliminated?: string[];
-  deferredSetup?: boolean;
-  chatMessages?: Record<string, ChatEntry>;
-}) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const [canPan, setCanPan] = useState(false);
-  const count = opponents.length;
+      <HandFan
+        rootRef={rootRef}
+        zoneRef={zoneRef}
+        cards={handCards}
+        cardWidth={handCw}
+        faceDown={handFaceDown}
+        selectedIds={selectedCards}
+        playableIds={canPlay && source === 'hand' ? playableCardIds : null}
+        canSelect={choosingPalace || (canPlay && source === 'hand')}
+        mode={choosingPalace ? 'setup' : 'play'}
+        setupSlotAnchors={setupSlotAnchors}
+        storageKey={handKey}
+        spawnFrom={spawnFrom}
+        onToggle={toggleCard}
+        onPlay={playIds}
+        onDragState={setDragState}
+        sound={sound}
+        toolsEl={toolsEl}
+      />
+      <EffectsLayer ref={fxRef} enabled={fxOn} light={settings.lightEffects} />
+      {/* Overlays sit above the hand, the pile flights and the effects. */}
+      {/* Tutorial overlay — shown during guided tutorial mode */}
+      {tutorialMode && tutorialStep > 0 && (
+        <TutorialOverlay
+          step={tutorialStep}
+          totalSteps={totalTutorialSteps}
+          onNext={handleTutorialNext}
+          onSkip={handleTutorialSkip}
+        />
+      )}
 
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const measure = () => setCanPan(viewport.scrollWidth > viewport.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [count]);
-
-  const pan = (direction: number) => {
-    const viewport = viewportRef.current;
-    if (viewport) viewport.scrollBy({ left: direction * (viewport.clientWidth - 124) });
-  };
-
-  return (
-    <div className="opponent-arc relative z-[2] shrink-0">
-      <div
-        ref={viewportRef}
-        className="opponent-arc-viewport"
-        role="region"
-        aria-label="Opponent seats in clockwise order"
-        tabIndex={canPan ? 0 : undefined}
-      >
-        <ol
-          className="opponent-arc-seats"
-          style={{ minWidth: `${count * 7.75 + 0.5}rem`, maxWidth: `${count * 12}rem` }}
-        >
-          {opponents.map((player, index) => {
-            // Use the reference arc's 155°–25° ellipse with even horizontal spacing for crowded seats.
-            const x = count === 1 ? 0 : 0.905 * (2 * index / (count - 1) - 1);
-            const top = 54 * (1 - Math.sqrt(1 - x * x));
-            return (
-              <li key={player.id} className="opponent-arc-position" style={{ marginTop: top }}>
-                <OpponentView
-                  player={player}
-                  isCurrentTurn={player.id === currentPlayerId}
-                  isSetup={isSetup}
-                  eliminated={eliminated}
-                  deferredSetup={deferredSetup}
-                  chatEntry={chatMessages?.[player.id]}
-                />
-              </li>
-            );
-          })}
-        </ol>
-      </div>
-      {canPan && (
-        <div className="opponent-arc-controls">
-          <button type="button" onClick={() => pan(-1)} aria-label="Pan to earlier opponents">
-            <ChevronLeft size={18} />
-          </button>
-          <span>Pan opponents</span>
-          <button type="button" onClick={() => pan(1)} aria-label="Pan to later opponents">
-            <ChevronRight size={18} />
-          </button>
+      {/* Debug overlay */}
+      {settings.debugMode && (
+        <div className="absolute top-0 right-0 z-50 bg-black/80 text-green-300 text-[9px] font-mono p-2 max-w-48 pointer-events-none">
+          <div className="font-bold text-yellow-400 mb-1">DEBUG</div>
+          <div>v{gameState.version}</div>
+          <div>phase: {gameState.phase}</div>
+          <div>turn: {gameState.players[gameState.currentPlayerIndex]?.name}</div>
+          <div>pile: {gameState.pickupPile.length}</div>
+          <div>draw: {gameState.drawPile.length}</div>
+          <div>discard: {gameState.discardPile.length}</div>
+          {gameState.waitingForBonus && <div>bonus: {gameState.waitingForBonus.type}</div>}
+          {gameState.pendingCounter && <div>counter: {gameState.pendingCounter.type}</div>}
+          {gameState.drawBonus && <div>drawBonus: {gameState.drawBonus.playerId}</div>}
+          {(gameState.eliminated || []).length > 0 && (
+            <div>elim: {(gameState.eliminated || []).length}</div>
+          )}
         </div>
       )}
-    </div>
-  );
-}
 
-function OpponentView({ player, isCurrentTurn, isSetup, eliminated, deferredSetup, chatEntry }: {
-  player: Player;
-  isCurrentTurn: boolean;
-  isSetup: boolean;
-  eliminated: string[];
-  deferredSetup?: boolean;
-  chatEntry?: ChatEntry;
-}) {
-  const isEliminated = eliminated.includes(player.id);
-  const handCount = player.hand.length;
-  const visibleBacks = Math.min(handCount, 5);
-  const stats = formatStatsText(player.stats);
+      {/* Help modal */}
+      {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
 
-  return (
-    <div className="opponent-seat" aria-current={isCurrentTurn ? 'true' : undefined} data-eliminated={isEliminated}>
-      <div className="opponent-seat-name" title={player.name}>
-        {chatEntry && <ChatBubble text={chatEntry.text} msgId={chatEntry.msgId} />}
-        <span aria-hidden="true">{player.emoji || DEFAULT_EMOJI}</span>
-        <span className="truncate">{player.name}</span>
-        {isCurrentTurn && <span aria-label="Current turn">⭐</span>}
-      </div>
-      {isSetup ? (
-        <span className="text-xs">
-          {deferredSetup ? '…' : player.setupPhase === 'done' ? '✅ Ready' : '⏳ Setting up'}
-        </span>
-      ) : (
-        <>
-          <div className="opponent-seat-hand">
-            {visibleBacks > 0 && (
-              <div className="opponent-hand-backs" aria-hidden="true">
-                {Array.from({ length: visibleBacks }, (_, index) => {
-                  const offset = index - (visibleBacks - 1) / 2;
-                  return (
-                    <div key={index} style={{ rotate: `${offset * 7}deg`, translate: `0 ${Math.abs(offset) * 1.5}px` }}>
-                      <PlayingCard faceDown mini disabled />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            <span className="opponent-hand-count">{isEliminated ? getRankLabel(player.id, eliminated) : `Hand: ${handCount}`}</span>
-            {stats && !isEliminated && <span className="text-[10px]">{stats}</span>}
-          </div>
-          {player.palace.some(slot => slot.faceUp || slot.faceDown) && (
-            <div className="opponent-palace" aria-label={`${player.name}'s palace`} role="group">
-              <PalaceDisplay palace={player.palace} mini showRotation />
-            </div>
-          )}
-        </>
-      )}
+      {/* Settings modal */}
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+
+      <div className="sr-only-live" aria-live="polite">{liveText}</div>
     </div>
+    </MotionConfig>
   );
 }
 
