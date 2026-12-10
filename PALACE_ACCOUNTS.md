@@ -1,7 +1,9 @@
 # Palace Royale accounts and game invites
 
-Account entry and management live on the home page. Neon handles email/password
-and verification. Palace stores a case-insensitive username and keys private
+Sign in from the home menu. The session remains available in lobbies and games.
+Once signed in, use the home profile icon or **Start a group game with friends**
+under Online Multiplayer → Create Game to reach the same Friends screen.
+Neon handles email/password and verification. Palace stores a case-insensitive username and keys private
 data to the verified Neon user ID. Email is not exposed in lookup or push.
 
 After choosing a username, a player with valid legacy counters can review a
@@ -13,7 +15,7 @@ rounds are meant to serve as a competitive leaderboard.
 
 Find people by exact username. The recipient must accept a friend request.
 To nudge, both players must opt in to web push. Select up to seven friends to
-create one invite-only lobby for the group. Each recipient gets an inbox entry
+send nudges and open one invite-only lobby for the group. Each recipient gets an inbox entry
 and a generic push. Recipients have 30 minutes to open the invite, and a friend
 can claim one seat. Validating a VAPID send is not proof of device delivery.
 On iOS/iPadOS, add Palace Royale to the Home Screen and open the web app before

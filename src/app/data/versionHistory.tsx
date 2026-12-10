@@ -317,6 +317,86 @@ function PaginatedHandMockup() {
 
 // ---- Version content components ----
 
+export function V091Content() {
+  const b = (t: string) => <strong className="text-white">{t}</strong>;
+  return (
+    <>
+      <FeatureSection emoji="🎴" title="A Real Card Table">
+        <p>Palace Royale now plays on a {b('felt card table')} with a padded rail and a gentle 3D tilt. Opponents sit around the top edge with their {b('face-down hands fanned out')} and their palaces in front of them. With a big group, slide the row to see everyone.</p>
+        <p>Jacks, Queens and Kings have {b('new portrait art')}, and you can pick a {b('felt colour')} in Settings.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="green">New table</Chip>
+          <Chip color="yellow">Face card art</Chip>
+          <Chip color="blue">Settings → Table Tilt</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="✋" title="Drag Your Cards Anywhere">
+        <p>Your hand is now a {b('fanned set of cards')}. Drag a card onto the pile to play it, drop it anywhere on the table to set it aside, or slide it within your hand to reorder. Your layout stays put for the whole game.</p>
+        <p>Select a few cards of the same rank and drag one: the others {b('stack up and follow')}, so you can play them all in one go. The Sort button only shows up when your hand is out of order.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="green">Drag to play</Chip>
+          <Chip color="yellow">Multi-card stack</Chip>
+          <Chip color="blue">Tap still works</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="🏰" title="Drag Your Palace Cards Too">
+        <p>Once you're down to your palace, you can {b('drag face-up and face-down palace cards')} onto the pile, just like the cards in your hand. Tapping still works, and a card that misses the pile slides back without being played.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="orange">Palace phase</Chip>
+          <Chip color="green">Drag or tap</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="✨" title="Cards That Move">
+        <p>Cards {b('deal from the deck')}, and opponents' cards fly out of their hands and {b('flip face up')} as they land on the pile. Burns sweep into the burned pile, and pick-ups slide back to whoever takes them. Big moments get light, sparks and table sounds, and your player emojis still join the fun.</p>
+        <p>On a slower phone, turn on {b('Lighter Effects')}, or turn off {b('Table Effects')}, in Settings.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="purple">Animations</Chip>
+          <Chip color="yellow">Table sounds</Chip>
+          <Chip color="blue">Lighter Effects</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="⚡" title="Counters Are a Race">
+        <p>When a player earns a draw bonus, the next player can {b('counter')}, but it's a race: if the bonus player moves first, the chance to counter is gone and the game carries on. Nobody is forced to counter.</p>
+        <p>Robots now counter only {b('some of the time')}, and each knight plays differently. Edward almost always jumps in, while Francis usually lets it go.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="red">Rule change</Chip>
+          <Chip color="purple">Smarter robots</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="🧭" title="Hint Bar & Turn Dot">
+        <p>The {b('hint bar')} now sits just above your name and tells you what you can do next. It's on for your first game, then turns off so the table stays clean. You can turn it back on any time in Settings.</p>
+        <p>Turn on the {b('Turn Dot')} in Settings for a glowing dot that glides to whoever's turn it is.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="yellow">Settings → Gameplay</Chip>
+          <Chip color="green">On for first game</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="📏" title="A Bigger Pile on Bigger Screens">
+        <p>On tablets and computers, the {b('play pile is larger')} so it's easier to see and drop cards on. Phones keep the same size as before.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="🌐" title="Online Play Is Back">
+        <p>Online games now run on a {b('new server')}, so creating, joining and playing with friends works again. Older online games didn't carry over, so start a fresh one. Your rankings are saved on your device and weren't affected.</p>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          <Chip color="purple">Multiplayer</Chip>
+          <Chip color="blue">New server</Chip>
+        </div>
+      </FeatureSection>
+
+      <FeatureSection emoji="🛠️" title="Fixes">
+        <p>{b('Picking up the pile')} now works only when the pile has cards and you have no card you can play, for robots too. Robots no longer pick up an empty pile after a four-of-a-kind.</p>
+        <p>{b('Settings and How to Play')} now open above the cards instead of behind them. The highlight on playable palace cards and the glow on selected cards now show correctly.</p>
+      </FeatureSection>
+    </>
+  );
+}
+
 export function V071Content() {
   return (
     <>
@@ -541,6 +621,12 @@ export interface VersionEntry {
  * Add new entries to the TOP of this array with each release.
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: '0.9.1',
+    date: 'December 2026',
+    summary: 'A brand-new 3D card table, drag-anywhere cards and palace cards, counter races with smarter robots, a hint bar and turn dot, and online play back on a new server',
+    Content: V091Content,
+  },
   {
     version: '0.7.1',
     date: 'April 2026',

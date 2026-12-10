@@ -1,8 +1,9 @@
-import { HomeAccount } from '../account/HomeAccount';
+import { FriendsPanel, HomeSignIn } from '../account/HomeAccount';
+import { auth } from '../account/client';
 import { usePalaceAccount } from '../account/context';
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router';
-import { Bot, Wifi, BookOpen, Settings, RefreshCw, Sparkles, GraduationCap, X } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Bot, Wifi, BookOpen, Settings, RefreshCw, Sparkles, GraduationCap, UserRound, Users, X } from 'lucide-react';
 import { MAX_DECKS, MAX_PLAYERS_PER_DECK, PlayerStats, BOT_PROFILES } from '../game-engine';
 import { WHATS_NEW_SEEN_KEY, APP_VERSION } from './WhatsNewPage';
 import { VERSION_HISTORY } from '../data/versionHistory';
@@ -103,8 +104,17 @@ function formatShortDateTime(ts?: number): string {
 
 export default function HomePage() {
   const navigate = useNavigate();
-  const { identity } = usePalaceAccount();
-  const inviteId = new URLSearchParams(window.location.search).get('invite') ?? undefined;
+  const { identity, profile, ready, problem } = usePalaceAccount();
+  const [search, setSearch] = useSearchParams();
+  const inviteId = search.get('invite') ?? undefined;
+  const showFriends = Boolean(auth) && search.get('view') === 'friends';
+  const friendsHeading = useRef<HTMLHeadingElement>(null);
+  const setupShownFor = useRef<string>();
+  const friendsSearch = new URLSearchParams(search);
+  friendsSearch.set('view', 'friends');
+  const backSearch = new URLSearchParams(search);
+  backSearch.delete('view');
+  backSearch.delete('invite');
   const [playerCount, setPlayerCount] = useState(2);
   const [deckCount, setDeckCount] = useState(1);
   const [playerName, setPlayerName] = useState(() => {
@@ -118,6 +128,23 @@ export default function HomePage() {
   const [mode, setMode] = useState<'menu' | 'robot-setup' | 'multi-setup'>('menu');
   const [gameCode, setGameCode] = useState('');
   const [multiAction, setMultiAction] = useState<'create' | 'join'>('create');
+
+  useEffect(() => {
+    if (!identity) { setupShownFor.current = undefined; return; }
+    const needsUsername = profile !== null && !profile.username && setupShownFor.current !== identity.id;
+    if (showFriends && needsUsername) setupShownFor.current = identity.id;
+    if (showFriends || (!inviteId && (!needsUsername || mode !== 'menu'))) return;
+    if (needsUsername) setupShownFor.current = identity.id;
+    setSearch(previous => {
+      const next = new URLSearchParams(previous);
+      next.set('view', 'friends');
+      return next;
+    }, { replace: true });
+  }, [identity, profile, showFriends, inviteId, mode, setSearch]);
+
+  useEffect(() => {
+    if (showFriends) friendsHeading.current?.focus();
+  }, [showFriends]);
   const [savedGames, setSavedGames] = useState<{ code: string; playerId: string; savedAt?: number }[]>([]);
   const [myStats, setMyStats] = useState<PlayerStats | null>(null);
   // True when the user hasn't seen the What's New page for the current version yet
@@ -296,15 +323,47 @@ export default function HomePage() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-green-900 via-green-800 to-emerald-900 flex flex-col items-center p-6 text-white">
       <div className="flex-1 flex flex-col items-center justify-center w-full">
-      <div className="flex flex-row items-center gap-4 mb-8 w-full max-w-xs">
+      <div className="flex flex-row items-center gap-3 mb-8 w-full max-w-xs">
         <img src="/logo.svg" alt="Palace Royale logo" className="w-16 h-16 rounded-2xl shadow-lg shrink-0" />
-        <div className="text-left">
+        <div className="min-w-0 flex-1 text-left">
           <h1 className="text-3xl font-bold tracking-tight">Palace Royale</h1>
           <p className="text-green-300 text-sm">A knight with no cards fears nothing.</p>
         </div>
       </div>
 
-      {mode === 'menu' && (
+      {auth && mode === 'menu' && !showFriends && (
+        <div className="flex flex-col items-end gap-2 w-full max-w-xs mb-3">
+          {!ready ? <p role="status" className="text-xs text-green-100">Checking account…</p> : identity ? (
+            <Link to={{ search: friendsSearch.toString() }}
+              aria-label="Profile and friends" title="Profile and friends"
+              className="grid h-11 w-11 place-items-center rounded-full border border-green-300/40 bg-green-950/60 text-green-100 hover:bg-green-700 focus-visible:outline-2 focus-visible:outline-yellow-300">
+              <UserRound aria-hidden="true" className="h-5 w-5" />
+            </Link>
+          ) : <HomeSignIn />}
+          {problem && <p role="status" className="text-xs text-amber-100">{problem}</p>}
+        </div>
+      )}
+
+      {showFriends && (
+        <div className="flex flex-col gap-4 w-full max-w-sm">
+          <Link replace to={{ search: backSearch.toString() }} className="text-green-300 text-sm self-start hover:text-white">
+            {mode === 'multi-setup' ? '← Back to Online Multiplayer' : '← Back to Home'}
+          </Link>
+          <h2 ref={friendsHeading} tabIndex={-1} className="text-2xl font-bold">Profile &amp; Friends</h2>
+          {!ready ? <p role="status">Checking account…</p> : !identity ? (
+            <p>Go back to Home to sign in and manage your friends.</p>
+          ) : (
+            <FriendsPanel key={identity.id} inviteId={inviteId}
+              onSignOut={() => { setMode('menu'); setSearch(backSearch, { replace: true }); }}
+              onHost={lobby => navigate('/lobby', { state: { action: 'host-invite', code: lobby.code, playerId: lobby.playerId,
+                playerCount: lobby.playerCount, playerName: lobby.username, playerEmoji: '⚔️',
+                deckCount: Math.ceil(lobby.playerCount / MAX_PLAYERS_PER_DECK), inviteNotice: lobby.inviteNotice } })}
+              onJoin={(id, username) => navigate('/lobby', { state: { action: 'join-invite', inviteId: id, playerName: username, playerEmoji } })} />
+          )}
+        </div>
+      )}
+
+      {!showFriends && mode === 'menu' && (
         <div className="flex flex-col gap-3 w-full max-w-xs">
           {/* Tutorial banner — shown to first-time players */}
           {showTutorial && (
@@ -324,10 +383,6 @@ export default function HomePage() {
               <span className="text-[10px] font-bold bg-yellow-500 text-black px-1.5 py-0.5 rounded-full shrink-0">NEW</span>
             </button>
           )}
-          <HomeAccount inviteId={inviteId}
-            onHost={lobby=>navigate('/lobby',{state:{action:'host-invite',code:lobby.code,playerId:lobby.playerId,
-              playerCount:lobby.playerCount,playerName:lobby.username,playerEmoji:'⚔️',deckCount:Math.ceil(lobby.playerCount/MAX_PLAYERS_PER_DECK)}})}
-            onJoin={(inviteId,username)=>navigate('/lobby',{state:{action:'join-invite',inviteId,playerName:username,playerEmoji}})} />
           {myStats && !identity && (
             <div className="flex items-center justify-between px-4 py-3 bg-yellow-500/10 border border-yellow-400/30 rounded-xl mb-1">
               <span className="text-xs text-yellow-300 font-semibold">🏆 Rankings</span>
@@ -396,7 +451,7 @@ export default function HomePage() {
         </div>
       )}
 
-      {mode === 'robot-setup' && (
+      {!showFriends && mode === 'robot-setup' && (
         <div className="flex flex-col gap-4 w-full max-w-xs">
           <button onClick={() => setMode('menu')} className="text-green-300 text-sm self-start hover:text-white">← Back</button>
           <input
@@ -444,7 +499,7 @@ export default function HomePage() {
         </div>
       )}
 
-      {mode === 'multi-setup' && (
+      {!showFriends && mode === 'multi-setup' && (
         <div className="flex flex-col gap-4 w-full max-w-xs">
           {/* Most recent rejoin game (only if within last hour) */}
           {(() => {
@@ -488,6 +543,13 @@ export default function HomePage() {
           </div>
           {multiAction === 'create' && (
             <div className="flex flex-col gap-4">
+              {auth && identity && ready && (
+                <Link to={{ search: friendsSearch.toString() }}
+                  className="flex min-h-11 items-center gap-3 rounded-xl border border-purple-300/40 bg-purple-500/20 px-4 py-3 text-sm font-semibold hover:bg-purple-500/35 focus-visible:outline-2 focus-visible:outline-yellow-300">
+                  <Users aria-hidden="true" className="h-5 w-5 shrink-0 text-purple-200" />
+                  Start a group game with friends
+                </Link>
+              )}
               <div>
                 <label className="text-sm text-green-300 mb-1 block">Total Players</label>
                 <div className="flex flex-wrap gap-2">

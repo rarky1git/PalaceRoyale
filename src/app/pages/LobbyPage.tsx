@@ -11,7 +11,7 @@ const DEFAULT_EMOJI_FALLBACK = '🦆';
 export default function LobbyPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { action, playerName, playerEmoji, playerCount, deckCount, code: joinCode, playerId: hostPlayerId, inviteId } = location.state || {};
+  const { action, playerName, playerEmoji, playerCount, deckCount, code: joinCode, playerId: hostPlayerId, inviteId, inviteNotice } = location.state || {};
 
   const [gameCode, setGameCode] = useState('');
   const [playerId, setPlayerId] = useState('');
@@ -188,13 +188,17 @@ export default function LobbyPage() {
 
   const isHost = playerId === 'player-0';
   const allJoined = players.length >= expectedCount;
+  const inviteOnly = action === 'host-invite' || action === 'join-invite';
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-green-900 via-green-800 to-emerald-900 flex flex-col items-center justify-center p-6 text-white gap-6">
       <button onClick={() => navigate('/')} className="text-green-300 text-sm self-start hover:text-white">← Back</button>
 
       <div className="text-center space-y-2">
-        <h2 className="text-xl font-bold">Game Lobby</h2>
+        <h2 className="text-xl font-bold">{inviteOnly ? 'Private Game Lobby' : 'Game Lobby'}</h2>
+        {inviteOnly ? (
+          <p role="status" className="max-w-xs text-green-300 text-sm">{inviteNotice || 'Only invited friends can join.'}</p>
+        ) : <>
         <div className="flex items-center gap-2 justify-center">
           <span className="font-mono text-3xl tracking-[0.3em] bg-white/10 px-4 py-2 rounded-xl">{gameCode}</span>
           <button onClick={copyCode} className="p-2 bg-white/10 rounded-lg hover:bg-white/20">
@@ -202,6 +206,7 @@ export default function LobbyPage() {
           </button>
         </div>
         <p className="text-green-300 text-sm">Share this code with friends</p>
+        </>}
       </div>
 
       <div className="w-full max-w-xs space-y-3">

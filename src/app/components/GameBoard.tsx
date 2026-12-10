@@ -21,7 +21,7 @@ import {
   getBotProfile, getRandomBotDelay,
 } from '../game-engine';
 import type { Card } from '../game-engine';
-import { PalaceDisplay } from './PalaceDisplay';
+import { PalaceDisplay, type PalaceDragHandlers } from './PalaceDisplay';
 import { HowToPlayModal } from './HowToPlayModal';
 import { SettingsModal } from './SettingsModal';
 import { useSettings } from '../contexts/SettingsContext';
@@ -29,9 +29,10 @@ import { TutorialOverlay, TUTORIAL_STEPS, TUTORIAL_SEEN_KEY } from './TutorialOv
 import { HandFan, type DropResult } from './table/HandFan';
 import { OpponentArc, type SeatFx } from './table/TableSeats';
 import { TableCenter, type TableHint } from './table/TableCenter';
+import { TurnDot } from './table/TurnDot';
 import { EffectsLayer, type EffectsApi } from './table/EffectsLayer';
 import { playTableSound, type TableSound } from './table/sounds';
-import { anchorCenterIn, clamp, isEmojiOnly, seeded } from './table/tableKit';
+import { anchorCenterIn, anchorEl, clamp, handPositions, isEmojiOnly, seeded } from './table/tableKit';
 import './GameBoard.css';
 import './table/table.css';
 
@@ -124,7 +125,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   // In-game chat panel
   const [showChatPanel, setShowChatPanel] = useState(false);
   const [chatInputText, setChatInputText] = useState('');
-  const { settings } = useSettings();
+  const { settings, setSetting } = useSettings();
 
   // Card table state
   const rootRef = useRef<HTMLDivElement>(null);
@@ -536,6 +537,8 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         bronze: newStats.bronze-prevStats.bronze, losses: newStats.losses-prevStats.losses,
       });
     } else saveLocalStats(newStats);
+    // After a first finished game, the hint bar is off by default (unless the player chose it).
+    if (!settings.roundPlayed) setSetting('roundPlayed', true);
     // Push updated stats back into game state so opponents see updated counts
     onStateChange(setPlayerStats(gameState, myPlayerId, newStats));
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -627,6 +630,32 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   };
 
   const handlePlay = () => { playIds(selectedCards); };
+
+  // Palace cards can be dragged onto the pile, like hand cards (a tap still plays or selects them).
+  const [palaceDragging, setPalaceDragging] = useState(false);
+  const overPile = (clientX: number, clientY: number) => {
+    const pile = anchorEl(rootRef.current, 'pile-drop');
+    if (!pile) return false;
+    const r = pile.getBoundingClientRect();
+    const pad = 26;
+    return clientX > r.left - pad && clientX < r.right + pad && clientY > r.top - pad && clientY < r.bottom + pad;
+  };
+  const palaceDrag: PalaceDragHandlers = {
+    onStart: () => { setPalaceDragging(true); setDragState('dragging'); sound('slide'); },
+    onMove: (x, y) => setDragState(overPile(x, y) ? 'over-pile' : 'dragging'),
+    onDrop: (target, x, y, rect) => {
+      setPalaceDragging(false);
+      setDragState('idle');
+      if (!overPile(x, y)) return false;
+      // Remember where the card was let go, so it lands on the pile from there.
+      const root = rootRef.current?.getBoundingClientRect();
+      if (root) handPositions.set(target.card.id, { x: rect.left + rect.width / 2 - root.left, y: rect.top + rect.height / 2 - root.top, t: Date.now() });
+      if (target.kind === 'facedown') { handleFaceDownPlay(target.slot); return true; }
+      const id = target.card.id;
+      const ids = selectedCards.includes(id) ? selectedCards : [id];
+      return playIds(ids) === 'played';
+    },
+  };
 
   // Picking up is only allowed when the pile has cards and you have no legal play.
   const canPickUp = isPlaying && canPickUpPile(gameState, myPlayerId);
@@ -751,7 +780,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     && (gameState.lastAction?.type === 'pickup' || gameState.lastAction?.type === 'palace-invalid') ? 'pile' : 'deck';
   const myTurnLit = (isMyTurn || hasDrawBonus) && isPlaying;
 
-  // F1: one plain hint on a brass plate under the pile, in place of the old status pill.
+  // F1: one plain hint on a brass plate just above your name, in place of the old status pill.
   const topCard = gameState.pickupPile[gameState.pickupPile.length - 1];
   const hint: TableHint | null = (() => {
     if (isFinished) return null;
@@ -919,7 +948,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         />
       )}
 
-      {/* The middle of the table: deck, pile, burn pile and the hint plate */}
+      {/* The middle of the table: deck, pile and burn pile */}
       <div className={`relative flex-1 flex flex-col items-center ${chatMode ? 'justify-end' : 'justify-center'} gap-2 px-3 py-3 shrink-0 overflow-visible`}>
         <TableCenter
           rootRef={rootRef}
@@ -927,7 +956,6 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
           myPlayerId={myPlayerId}
           dropState={dragState}
           shakeToken={shakeToken}
-          hint={hint}
           canDrop={canPlay}
           reveal={reveal}
           sound={sound}
@@ -1096,10 +1124,15 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
       {/* Your seat: plaque, palace on the felt, then your hand (H1–H11) */}
       <div
-        className={`local-table-seat relative z-[1] shrink-0 px-2 pt-2 flex flex-col gap-1.5 overflow-visible${myTurnLit ? ' is-turn' : ''}`}
+        className={`local-table-seat relative ${palaceDragging ? 'z-[5]' : 'z-[1]'} shrink-0 px-2 pt-2 flex flex-col gap-1.5 overflow-visible${myTurnLit ? ' is-turn' : ''}`}
         data-fx={seatFx[myPlayerId]}
       >
         {sweepKey > 0 && myTurnLit && <span key={sweepKey} className="seat-sweep" aria-hidden="true" />}
+        {hint && settings.hintBar && (
+          <div className="relative z-[2] flex justify-center px-2">
+            <div className="table-hint" data-tone={hint.tone} aria-live="polite">{hint.text}</div>
+          </div>
+        )}
         <div className="relative flex justify-center">
           <div className="seat-plaque my-plaque" data-anchor="my-plaque">
             {isMultiplayer && chatMessages?.[myPlayerId] && (
@@ -1113,7 +1146,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
 
         {showPalace && (
           <div
-            className={`my-palace-plane palace-drop flex justify-center overflow-visible pt-1${dragState === 'over-palace' ? ' is-active' : ''}`}
+            className={`my-palace-plane palace-drop relative z-[3] flex justify-center overflow-visible pt-1${dragState === 'over-palace' ? ' is-active' : ''}`}
             data-drop={choosingPalace ? 'palace' : undefined}
             data-anchor="my-palace"
           >
@@ -1130,6 +1163,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
               showRotation
               showEmptySlots={isSetup}
               anchorPrefix="my-palace"
+              drag={canPlay && (source === 'palace-faceup' || source === 'palace-facedown') ? palaceDrag : undefined}
               playableCardIds={source === 'palace-faceup' ? playableCardIds : undefined}
               isGameOver={isFinished}
             />
@@ -1256,6 +1290,12 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         toolsEl={toolsEl}
       />
       <EffectsLayer ref={fxRef} enabled={fxOn} light={settings.lightEffects} />
+      <TurnDot
+        rootRef={rootRef}
+        target={isPlaying && settings.turnDot && currentPlayer
+          ? (currentPlayer.id === myPlayerId ? 'my-plaque' : `seat-${currentPlayer.id}-plaque`)
+          : null}
+      />
       {/* Overlays sit above the hand, the pile flights and the effects. */}
       {/* Tutorial overlay — shown during guided tutorial mode */}
       {tutorialMode && tutorialStep > 0 && (

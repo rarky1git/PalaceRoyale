@@ -14,7 +14,7 @@ function StatLine({stats}:{stats:PlayerStats}) {
     {([['Games',stats.gamesPlayed],['Gold',stats.gold],['Silver',stats.silver],['Bronze',stats.bronze],['Last',stats.losses]] as const).map(([k,v])=><div key={k}><dt>{k}</dt><dd className="font-bold text-base">{v}</dd></div>)}
   </dl>;
 }
-function Entry() {
+export function HomeSignIn() {
   const {refresh}=usePalaceAccount();
   const [open,setOpen]=useState(false);
   const [mode,setMode]=useState<'sign-in'|'sign-up'|'verify'>('sign-in');
@@ -63,7 +63,7 @@ function Entry() {
     });
   }
   return <>
-    <button className={btn} onClick={()=>{switchTo('sign-in');setOpen(true);}}>Sign in or create an account</button>
+    <button className={btn+' min-h-11 shrink-0'} onClick={()=>{switchTo('sign-in');setOpen(true);}}>Sign in</button>
     <Dialog open={open} onOpenChange={v=>{if(!busy)setOpen(v);}}>
       <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-sm bg-green-950 text-white border-green-300/25">
         <DialogTitle>{mode==='sign-up'?'Create your Palace Royale account':mode==='verify'?'Verify your email':'Sign in to Palace Royale'}</DialogTitle>
@@ -142,8 +142,8 @@ function Migration() {
   </Dialog>;
 }
 
-type Lobby = { code: string; playerId: string; username: string; playerCount: number };
-export function HomeAccount({onHost,onJoin,inviteId}:{onHost:(lobby:Lobby)=>void;onJoin:(code:string,username:string)=>void;inviteId?:string}) {
+type Lobby = { code: string; playerId: string; username: string; playerCount: number; inviteNotice: string };
+export function FriendsPanel({onHost,onJoin,onSignOut,inviteId}:{onHost:(lobby:Lobby)=>void;onJoin:(inviteId:string,username:string)=>void;onSignOut:()=>void;inviteId?:string}) {
   const {identity,profile,ready,problem,refresh,signOut,createProfile}=usePalaceAccount();
   const [friends,setFriends]=useState<Friend[]>([]);
   const [invites,setInvites]=useState<Invite[]>([]);
@@ -152,7 +152,6 @@ export function HomeAccount({onHost,onJoin,inviteId}:{onHost:(lobby:Lobby)=>void
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
-  const [pendingLobby,setPendingLobby]=useState<Lobby|null>(null);
   const name=profile?.username;
   const id=identity?.id;
   async function reload() {
@@ -163,7 +162,7 @@ export function HomeAccount({onHost,onJoin,inviteId}:{onHost:(lobby:Lobby)=>void
     setPush(await pushIsOn(id).catch(()=>false));
   }
   useEffect(()=>{
-    setFriends([]);setInvites([]);setSelected([]);setPush(false);setPendingLobby(null);setNotice('');setError('');
+    setFriends([]);setInvites([]);setSelected([]);setPush(false);setNotice('');setError('');
     if(!id||!name)return;
     // Guard a slow response so it can never be displayed for a different account.
     let stopped=false;
@@ -193,14 +192,12 @@ export function HomeAccount({onHost,onJoin,inviteId}:{onHost:(lobby:Lobby)=>void
     if(action==='request')setNotice(data.friends.some(f=>f.username===username.trim().toLowerCase())?'Friend request saved.':'Please wait a moment before sending another request.');
     if(action==='remove')setSelected(v=>v.filter(x=>x!==username));
   }
-  if(!auth)return null;
-  if(!ready)return <p className="text-xs text-green-100">Checking account…</p>;
+  if(!auth || !ready || !identity)return null;
   const ordered=inviteId?[...invites].sort((a,b)=>Number(b.id===inviteId)-Number(a.id===inviteId)):invites;
-  return <section className={panel} aria-label="Palace Royale account">
-    {!identity?<Entry/>:<>
+  return <section className={panel} aria-label="Profile and friends">
       <div className="flex items-center justify-between gap-2">
         <div><h2 className="font-bold">{name?'@'+name:'Finish setting up your account'}</h2><p className="text-xs text-green-100/70 break-all">{identity.email}</p></div>
-        <button className={btn} disabled={busy} onClick={()=>void run(signOut)}>Sign out</button>
+        <button className={btn} disabled={busy} onClick={()=>void run(async()=>{await signOut();onSignOut();})}>Sign out</button>
       </div>
       {!profile?<button className={btn} disabled={busy} onClick={()=>void run(refresh)}>Reload account</button>:!name?
       <form className="space-y-2" onSubmit={e=>{e.preventDefault();const user=String(new FormData(e.currentTarget).get('username'));void run(()=>createProfile(user));}}>
@@ -210,9 +207,9 @@ export function HomeAccount({onHost,onJoin,inviteId}:{onHost:(lobby:Lobby)=>void
       </form>:<>
         <Migration key={id}/>
         <StatLine stats={profile.stats}/>
-        <details open={inviteId||ordered.length?true:undefined} className="space-y-3">
-          <summary className="cursor-pointer font-semibold">Friends & game invites{ordered.length>0?' ('+ordered.length+')':''}</summary>
-          <p className="text-xs text-green-100">Add a friend by their exact username. Once they accept and turn on notifications, you can invite them.</p>
+        <section aria-label="Friends and game invites" className="space-y-3">
+          <h2 className="font-semibold">Friends &amp; game invites{ordered.length>0?' ('+ordered.length+')':''}</h2>
+          <p className="text-xs text-green-100">Add a friend by their exact username. Once you both turn on notifications and they accept, select them to start a private game.</p>
           <div className="flex flex-wrap gap-2">
             <button className={btn} onClick={()=>void run(async()=>{
               if(!id)return;
@@ -235,33 +232,36 @@ export function HomeAccount({onHost,onJoin,inviteId}:{onHost:(lobby:Lobby)=>void
           </form>
           {friends.length>0 && <ul className="space-y-2">
             {friends.map(f=><li key={f.username} className="flex items-center gap-2 border-t border-white/10 pt-2 flex-wrap text-sm">
-              {f.accepted && <input type="checkbox" checked={selected.includes(f.username)} disabled={!push||!f.notifications||busy||(!selected.includes(f.username)&&selected.length>=7)}
-                aria-label={'Select '+f.username+' for a game'}
-                onChange={e=>setSelected(v=>e.target.checked?[...v,f.username]:v.filter(x=>x!==f.username))}/>}
-              <span className="flex-1 min-w-0 break-all">@{f.username}<small className="block text-green-100/70">
-                {f.accepted?(f.notifications?'Notifications on':'Notifications off'):f.outgoing?'Request sent':'Wants to be friends'}
-              </small></span>
+              <div className="flex min-h-11 flex-1 items-center gap-2 min-w-0">
+                {f.accepted && <input type="checkbox" checked={selected.includes(f.username)} disabled={!push||!f.notifications||busy||(!selected.includes(f.username)&&selected.length>=7)}
+                  className="size-4 shrink-0 accent-yellow-400" id={'select-friend-'+f.username} aria-label={'Select '+f.username+' for a game'}
+                  onChange={e=>setSelected(v=>e.target.checked?[...v,f.username]:v.filter(x=>x!==f.username))}/>}
+                <label className="flex min-h-11 min-w-0 flex-1 flex-col justify-center break-all" htmlFor={f.accepted?'select-friend-'+f.username:undefined}>@{f.username}<small className="block text-green-100/70">
+                  {f.accepted?(f.notifications?'Notifications on':'Notifications off'):f.outgoing?'Request sent':'Wants to be friends'}
+                </small></label>
+              </div>
               {!f.accepted&&!f.outgoing&&<button className={btn} disabled={busy} onClick={()=>void run(()=>friend(f.username,'accept'))}>Accept</button>}
               <button className={btn} disabled={busy} aria-label={(f.accepted?'Remove ':'Dismiss ')+f.username} onClick={()=>void run(()=>friend(f.username,'remove'))}>{f.accepted?'Remove':'Dismiss'}</button>
             </li>)}
           </ul>}
-          {pendingLobby?<button className={primary} onClick={()=>onHost(pendingLobby)}>Open invited lobby</button>:
-            <button className={primary} disabled={busy||!push||!selected.length} onClick={()=>void run(async()=>{
+          <div className="space-y-1">
+            {selected.length>0&&<p className="text-xs text-green-100" role="status">{selected.length} of 7 friends selected</p>}
+            <button className={primary+' min-h-11'} disabled={busy||!push||!selected.length} onClick={()=>void run(async()=>{
               if(!await pushIsOn(id!)) {setPush(false);throw Error('Turn on notifications before sending a nudge.');}
               const result=await accountRequest<{code:string;playerId:string;sent:number;pushAccepted:number}>('nudges',{usernames:selected},id);
-              setPendingLobby({code:result.code,playerId:result.playerId,playerCount:result.sent+1,username:name});
-              setNotice(result.pushAccepted===result.sent
-                ? 'Invites sent. Open the lobby when you’re ready.'
-                : 'Invites are in your friends’ inboxes. Push was accepted for '+result.pushAccepted+' of '+result.sent+' players.');
+              const inviteNotice=result.pushAccepted===result.sent
+                ? 'Nudges sent. Your friends can join from the invite.'
+                : 'Invites are in your friends’ inboxes. Push was accepted for '+result.pushAccepted+' of '+result.sent+' players.';
               setSelected([]);
-            })}>{selected.length>1?'Nudge '+selected.length+' friends':'Nudge friend to play'}</button>}
+              onHost({code:result.code,playerId:result.playerId,playerCount:result.sent+1,username:name,inviteNotice});
+            })}>{busy?'Please wait…':selected.length>1?'Nudge '+selected.length+' friends & open lobby':selected.length===1?'Nudge friend & open lobby':'Select friends to start a game'}</button>
+          </div>
           {ordered.map(i=><div key={i.id} className={'rounded-lg bg-white/10 p-2 text-sm '+(i.id===inviteId?'ring-2 ring-yellow-300':'')}>
             <p>@{i.username} invited you to play.</p><button className={btn+' mt-1'} onClick={()=>onJoin(i.id,name)}>Join game</button>
           </div>)}
           {inviteId&&!ordered.some(i=>i.id===inviteId)&&<p className="text-xs">If the invite has expired or the game has started, it won’t appear here.</p>}
-        </details>
+        </section>
       </>}
-    </>}
     {problem&&<p role="status" className="text-xs text-amber-100">{problem}</p>}
     {notice&&<p role="status" className="text-sm text-green-200">{notice}</p>}
     {error&&<p role="alert" className="text-sm text-red-200">{error}</p>}

@@ -42,7 +42,6 @@ interface Props {
   myPlayerId: string;
   dropState: 'idle' | 'dragging' | 'over-pile' | 'over-palace';
   shakeToken: number;
-  hint: TableHint | null;
   canDrop: boolean;
   reveal: { card: Card; ok: boolean; nearMiss: boolean; key: number } | null;
   sound: (name: TableSound) => void;
@@ -58,7 +57,7 @@ function scatter(id: string, isTop: boolean) {
     : { x: rx * 9, y: ry * 6, rot: rr * 16 };
 }
 
-export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken, hint, canDrop, reveal, sound }: Props) {
+export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken, canDrop, reveal, sound }: Props) {
   const pile = state.pickupPile;
   const shownPile = pile.slice(-6);
   const top = pile[pile.length - 1];
@@ -86,6 +85,8 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
     if (actorId === myPlayerId) {
       const h = handPositions.get(cardId);
       if (h && Date.now() - h.t < 15000) return h;
+      const mine = palace.get(cardId);
+      if (mine !== undefined) return anchorCenterIn(root, `my-palace-fu-${mine}`) ?? anchorCenterIn(root, 'my-palace');
       return anchorCenterIn(root, 'hand') ?? anchorCenterIn(root, 'my-palace');
     }
     if (actorId) {
@@ -246,9 +247,6 @@ export function TableCenter({ rootRef, state, myPlayerId, dropState, shakeToken,
               })}
               {reveal && <RevealCard key={reveal.key} reveal={reveal} />}
             </div>
-            {hint ? (
-              <div className="table-hint" data-tone={hint.tone} aria-live="polite">{hint.text}</div>
-            ) : <div className="h-8" />}
           </div>
 
           <CardStack count={state.discardPile.length} label="Burned" anchor="burn" emptyLabel="Burn" />
