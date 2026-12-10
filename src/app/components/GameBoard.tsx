@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router';
-import { Video, AlignLeft, AlignRight, MessageCircle, HelpCircle, Settings, Info } from 'lucide-react';
+import { Video, AlignLeft, AlignRight, MessageCircle, HelpCircle, Settings } from 'lucide-react';
 import { ChatBubble } from './ChatBubble';
 import {
   GameState, PlayerStats,
@@ -124,7 +124,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   // In-game chat panel
   const [showChatPanel, setShowChatPanel] = useState(false);
   const [chatInputText, setChatInputText] = useState('');
-  const { settings, toggleSetting } = useSettings();
+  const { settings, setSetting } = useSettings();
 
   // Card table state
   const rootRef = useRef<HTMLDivElement>(null);
@@ -529,6 +529,8 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     else if (myRank === 3 && totalPlayers >= 4) newStats.bronze++;
     else if (myRank === totalPlayers) newStats.losses++;
     saveLocalStats(newStats);
+    // After a first finished game, the hint bar is off by default (unless the player chose it).
+    if (!settings.roundPlayed) setSetting('roundPlayed', true);
     // Push updated stats back into game state so opponents see updated counts
     onStateChange(setPlayerStats(gameState, myPlayerId, newStats));
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1011,17 +1013,6 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
         <button onClick={() => setShowHelp(true)} title="How to Play" aria-label="How to play" className="table-tool">
           <HelpCircle className="w-4 h-4" />
         </button>
-        {(isPlaying || isSetup) && (
-          <button
-            onClick={() => toggleSetting('hintBar')}
-            title={settings.hintBar ? 'Hide hints' : 'Show hints'}
-            aria-label={settings.hintBar ? 'Hide hints' : 'Show hints'}
-            aria-pressed={settings.hintBar}
-            className="table-tool"
-          >
-            <Info className="w-4 h-4" />
-          </button>
-        )}
         <button onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings" className="table-tool">
           <Settings className="w-4 h-4" />
         </button>
@@ -1293,7 +1284,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
       <EffectsLayer ref={fxRef} enabled={fxOn} light={settings.lightEffects} />
       <TurnDot
         rootRef={rootRef}
-        target={isPlaying && !settings.hintBar && currentPlayer
+        target={isPlaying && settings.turnDot && currentPlayer
           ? (currentPlayer.id === myPlayerId ? 'my-plaque' : `seat-${currentPlayer.id}-plaque`)
           : null}
       />

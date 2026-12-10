@@ -14,8 +14,17 @@ export interface GameSettings {
   tableTilt: boolean;
   /** Lighter table effects: fewer particles and no table jolt (A6). */
   lightEffects: boolean;
-  /** The hint plate above your name; when off, a glowing dot marks whose turn it is. */
+  /**
+   * The hint plate above your name. Until you choose, it's on for your first round and
+   * off once you've finished a game (see effectiveSettings).
+   */
   hintBar: boolean;
+  /** True once you've switched the hint bar yourself, so your choice wins over the default. */
+  hintBarChosen: boolean;
+  /** True once you've finished at least one game. */
+  roundPlayed: boolean;
+  /** A glowing dot on the name of whoever's turn it is. Off by default. */
+  turnDot: boolean;
   /** Felt colour for the table (T6). */
   feltColor: FeltColor;
 }
@@ -42,6 +51,9 @@ const defaultSettings: GameSettings = {
   tableTilt: true,
   lightEffects: false,
   hintBar: true,
+  hintBarChosen: false,
+  roundPlayed: false,
+  turnDot: false,
   feltColor: 'green',
 };
 
@@ -59,13 +71,28 @@ const SettingsContext = createContext<SettingsContextValue>({
   setSetting: () => {},
 });
 
+/** Settings as the game should use them: the hint bar follows your choice, or else your first round. */
+function effectiveSettings(s: GameSettings): GameSettings {
+  return s.hintBarChosen ? s : { ...s, hintBar: !s.roundPlayed };
+}
+
+function hasFinishedAGame() {
+  try {
+    const raw = localStorage.getItem('palace-stats');
+    return !!raw && (JSON.parse(raw)?.gamesPlayed ?? 0) > 0;
+  } catch { return false; }
+}
+
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<GameSettings>(() => {
+    let loaded = defaultSettings;
     try {
       const stored = localStorage.getItem(SETTINGS_KEY);
-      if (stored) return { ...defaultSettings, ...JSON.parse(stored) };
+      if (stored) loaded = { ...defaultSettings, ...JSON.parse(stored) };
     } catch { /* ignore */ }
-    return defaultSettings;
+    // Players who finished games before this setting existed have already played a round.
+    if (!loaded.roundPlayed && hasFinishedAGame()) loaded = { ...loaded, roundPlayed: true };
+    return loaded;
   });
 
   // Persist to localStorage whenever settings change
@@ -106,6 +133,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
         return next;
       });
+    } else if (key === 'hintBar') {
+      setSettings(prev => ({ ...prev, hintBar: !effectiveSettings(prev).hintBar, hintBarChosen: true }));
     } else {
       setSettings(prev => ({ ...prev, [key]: !prev[key] }));
     }
@@ -116,7 +145,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <SettingsContext.Provider value={{ settings, toggleSetting, setSetting }}>
+    <SettingsContext.Provider value={{ settings: effectiveSettings(settings), toggleSetting, setSetting }}>
       {children}
     </SettingsContext.Provider>
   );

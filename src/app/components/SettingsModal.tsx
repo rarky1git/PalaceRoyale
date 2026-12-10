@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
-import { X, Settings, Volume2, VolumeX, Music, Music2, Maximize, Minimize, Sparkles, Bug, GraduationCap, Lightbulb, History, Box, Feather, Download, Upload, Info } from 'lucide-react';
+import { X, Settings, Volume2, VolumeX, Music, Music2, Maximize, Minimize, Sparkles, Bug, GraduationCap, Lightbulb, History, Box, Feather, Download, Upload, Info, CircleDot } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import type { BooleanSettingKey } from '../contexts/SettingsContext';
 import { FeltPicker } from './table/FeltPicker';
@@ -98,9 +98,16 @@ const SETTING_ROWS: SettingRow[] = [
   {
     key: 'hintBar',
     label: 'Hint Bar',
-    description: 'Tips above your name. When off, a glowing dot shows whose turn it is',
+    description: 'Tips above your name on what to do next. On for your first game',
     iconOn: <Info className="w-5 h-5 text-yellow-300" />,
     iconOff: <Info className="w-5 h-5 text-green-500" />,
+  },
+  {
+    key: 'turnDot',
+    label: 'Turn Dot',
+    description: "A glowing dot on the name of whoever's turn it is",
+    iconOn: <CircleDot className="w-5 h-5 text-yellow-300" />,
+    iconOff: <CircleDot className="w-5 h-5 text-green-500" />,
   },
   {
     key: 'tableTilt',
@@ -122,7 +129,7 @@ const GROUPS: { title: string; keys: Array<BooleanSettingKey> }[] = [
   { title: 'Audio', keys: ['soundEnabled', 'musicEnabled'] },
   { title: 'Display', keys: ['fullscreenMode'] },
   { title: 'Table', keys: ['tableTilt', 'particleEffects', 'lightEffects'] },
-  { title: 'Gameplay', keys: ['hintBar', 'beginnerMode', 'turnHighlight'] },
+  { title: 'Gameplay', keys: ['hintBar', 'turnDot', 'beginnerMode', 'turnHighlight'] },
   { title: 'Developer', keys: ['debugMode'] },
 ];
 
