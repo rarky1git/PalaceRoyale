@@ -294,8 +294,8 @@ button.pc { cursor: default; }
 }
 .table-pile-zone {
   position: relative;
-  width: 96px;
-  height: 116px;
+  width: calc(var(--pile-cw) * 1.5);
+  height: calc(var(--pile-cw) * 1.81);
   display: grid;
   place-items: center;
   border-radius: 18px;
@@ -329,7 +329,14 @@ button.pc { cursor: default; }
   pointer-events: none;
 }
 @keyframes seven-breathe { 50% { opacity: 0.55; } }
-.table-pile-card { position: absolute; left: 50%; top: 50%; margin: calc(64px * -0.7) 0 0 -32px; }
+.table-pile-card { position: absolute; left: 50%; top: 50%; margin: calc(var(--pile-cw) * -0.7) 0 0 calc(var(--pile-cw) / -2); }
+
+/* The play pile's card size: a little bigger on tablets and desktops (phones keep 54px below). */
+.game-table { --pile-cw: 64px; }
+@media (min-width: 641px) { .game-table { --pile-cw: 74px; } }
+@media (min-width: 1024px) { .game-table { --pile-cw: 80px; } }
+.table-pile-zone .pc--table,
+.fx-ghost .pc--table { --cw: var(--pile-cw); }
 
 .table-chip {
   display: inline-flex;
@@ -784,7 +791,7 @@ button.pc { cursor: default; }
   background: radial-gradient(circle at var(--spot-x, 50%) var(--spot-y, 20%), transparent 0, transparent 70px, rgba(0, 0, 0, 0.55) 150px);
 }
 .fx-crack { position: absolute; inset: 0; width: 100%; height: 100%; }
-.fx-ghost { margin: calc(64px * -0.7) 0 0 -32px; }
+.fx-ghost { margin: calc(var(--pile-cw) * -0.7) 0 0 calc(var(--pile-cw) / -2); }
 
 .sr-only-live {
   position: absolute;
@@ -805,6 +812,7 @@ button.pc { cursor: default; }
   .opponent-arc-position { flex-basis: calc(6.9rem * var(--seat-scale, 1)); }
   .opponent-seat { width: calc(6.7rem * var(--seat-scale, 1)); }
   .seat-plaque { font-size: 11px; padding-right: 0.45rem; }
+  .game-table { --pile-cw: 54px; }
   .table-pile-zone { width: 84px; height: 104px; }
   .pc--table, .pc-stack-cards { --cw: 54px; }
   .pc-stack-cards { width: 54px; height: calc(54px * 1.4); }
