@@ -196,7 +196,7 @@ function OpponentSeat({ player, turn, isCurrentTurn, isThinking, isSetup, elimin
         </div>
       )}
 
-      <div className="seat-plaque" title={player.name}>
+      <div className="seat-plaque" title={player.name} data-anchor={`seat-${player.id}-plaque`}>
         {chatEntry && <ChatBubble text={chatEntry.text} msgId={chatEntry.msgId} />}
         <span className="seat-plaque-emoji" aria-hidden="true">{player.emoji || DEFAULT_EMOJI}</span>
         <span className="truncate">{player.name}</span>
