@@ -11,7 +11,7 @@ import {
   playDrawBonus, skipDrawBonus,
   playCounter, getCounterPlayableCards, aiHandleCounter,
   selectFaceDownCards, selectFaceUpCards,
-  aiSetup, aiPlayTurn, checkAISteal, canPickUpPile,
+  aiSetup, aiPlayTurn, checkAISteal, canPickUpPile, aiDrawBonusMove,
   deepClone,
   setPlayerEmoji, nudgeCurrentPlayer,
   setPlayerStats, computeGameRankings,
@@ -438,6 +438,20 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
   // AI turns for robot mode
   useEffect(() => {
     if (isMultiplayer || !isPlaying) return;
+    // A counter is a race: while you decide whether to counter, the robot holding the
+    // draw bonus can make its move first, which closes the window and keeps the game going.
+    if (isMyTurn && gameState.pendingCounter?.type === 'drawBonus') {
+      const bonusId = gameState.pendingCounter.bonusPlayerId;
+      if (bonusId === myPlayerId) return;
+      const bonusBot = gameState.players.find(p => p.id === bonusId);
+      const prof = bonusBot ? getBotProfile(bonusBot.name) : undefined;
+      // A little extra time so you get a fair shot at the counter.
+      const wait = (prof ? getRandomBotDelay(prof) : 1200) + 1500;
+      const t = setTimeout(() => {
+        try { onStateChange(aiDrawBonusMove(gameState, bonusId)); } catch (e) { console.log('AI error:', e); }
+      }, wait);
+      return () => clearTimeout(t);
+    }
     if (isMyTurn) return;
 
     // Get current player's bot profile for variable timing
@@ -456,7 +470,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
           // Profile of the player who needs to handle the counter
           const counterPlayer = gameState.players[gameState.currentPlayerIndex];
           const counterProfile = getBotProfile(counterPlayer.name);
-          const newState = aiHandleCounter(gameState, counterProfile);
+          const newState = aiHandleCounter(gameState, counterProfile, gameState.pendingCounter.bonusPlayerId !== myPlayerId);
           onStateChange(newState);
           return;
         }
@@ -739,7 +753,13 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
       return { text: 'Waiting for everyone to set up', tone: 'wait' };
     }
     if (isEliminated) return { text: "You're out safe. Enjoy the show", tone: 'good' };
-    if (hasPendingCounter) return { text: 'Counter with a match, or pick up', tone: 'warn' };
+    if (hasPendingCounter) {
+      // A counter is a race with the bonus player; if they move first, it's just your turn.
+      const bonusName = gameState.players.find(p => p.id === gameState.pendingCounter!.bonusPlayerId)?.name ?? 'them';
+      return canPickUp
+        ? { text: `No counter: pick up, or wait for ${bonusName}`, tone: 'warn' }
+        : { text: `Counter now, or wait for ${bonusName}`, tone: 'warn' };
+    }
     if (hasDrawBonus && drawBonusRank !== null) return { text: `Bonus: play your ${getRankDisplay(drawBonusRank)}s or skip`, tone: 'warn' };
     if (isMyTurn) {
       if (gameState.waitingForBonus) {

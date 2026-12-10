@@ -1263,7 +1263,28 @@ export function getCounterPlayableCards(state: GameState, playerId: string): Car
 }
 
 // AI handles counter opportunity
-export function aiHandleCounter(state: GameState, profile?: BotProfile): GameState {
+/**
+ * Robots: the bonus player's side of a counter race. Playing the matching cards (or skipping)
+ * closes the counter window, and the game moves on to the counter player's normal turn.
+ */
+export function aiDrawBonusMove(state: GameState, bonusPlayerId: string): GameState {
+  if (!state.drawBonus || state.drawBonus.playerId !== bonusPlayerId) return state;
+  const player = state.players.find(p => p.id === bonusPlayerId);
+  const top = getTopCard(state.pickupPile);
+  const match = player && top ? player.hand.filter(c => c.rank === top.rank) : [];
+  if (match.length > 0) {
+    try { return playDrawBonus(state, bonusPlayerId, match.map(c => c.id)); } catch { /* fall through to skip */ }
+  }
+  return skipDrawBonus(state, bonusPlayerId);
+}
+
+/**
+ * Robot as the counter player. A counter is a race: the robot counters only some of the time
+ * (its profile's counterChance) when it has a card that can. Otherwise it lets the window close:
+ * a robot bonus player makes its move now; a human bonus player gets the turn to play or skip.
+ * Set bonusIsRobot false when the bonus player is a person.
+ */
+export function aiHandleCounter(state: GameState, profile?: BotProfile, bonusIsRobot = true): GameState {
   const s = deepClone(state);
   if (!s.pendingCounter) return s;
 
@@ -1296,9 +1317,7 @@ export function aiHandleCounter(state: GameState, profile?: BotProfile): GameSta
     const notWastingSpecial = profile?.saveSpecials === false || (lowestRank !== 2 && lowestRank !== 10);
     const shouldCounter = notWastingSpecial && Math.random() < (profile?.counterChance ?? 0.5);
 
-    // Picking up isn't allowed while you have a legal play, so a robot that would rather not
-    // counter still has to play its lowest card.
-    if (shouldCounter || !canPickUpPile(s, player.id)) {
+    if (shouldCounter) {
       // Play all cards of the chosen rank
       const counterCards = sorted.filter(c => c.rank === lowestRank);
       try {
@@ -1309,8 +1328,10 @@ export function aiHandleCounter(state: GameState, profile?: BotProfile): GameSta
     }
   }
 
-  // No valid counter cards available - pick up pile
-  return pickupPile(s, player.id);
+  // Not countering (or nothing to counter with): the window closes when the bonus player moves.
+  const bonusId = s.pendingCounter.bonusPlayerId;
+  if (bonusIsRobot) return aiDrawBonusMove(s, bonusId);
+  return passCounter(s, player.id);
 }
 
 // ---- AI ----
@@ -1481,7 +1502,8 @@ function aiFinishBonuses(state: GameState, playerId: string, profile?: BotProfil
   }
 
   // Handle draw bonus for AI
-  if (s.drawBonus && s.drawBonus.playerId === player.id) {
+  // With a counter window open, leave the draw bonus for the race (see aiHandleCounter).
+  if (s.drawBonus && s.drawBonus.playerId === player.id && !s.pendingCounter) {
     if (s.pickupPile.length > 0) {
       const pileTopRank = getTopCard(s.pickupPile)!.rank;
       const matchCards = s.players[s.currentPlayerIndex].hand.filter(c => c.rank === pileTopRank);
