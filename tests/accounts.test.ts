@@ -92,3 +92,69 @@ test('confirmed import, recurring stats, friends and an opt-in group lobby', asy
     assert.equal(await db.query("SELECT * FROM palace_accounts_preview.subscriptions WHERE endpoint=$1",[bob.endpoint]).then(x=>x.rows.length),0);
   } finally { await db.close(); }
 });
+
+test('profile look, growing an open table, and rematch groups', async () => {
+  const db=new PGlite();
+  const query: QueryFn=async (sql,params=[])=>(await db.query(sql,params)).rows as Record<string,unknown>[];
+  const delivery: {endpoint:string;invite:string}[] = [];
+  async function hit(account:string,path:string,body?:object,status=200) {
+    const req = new Request('https://example.com/api/account/'+path,{
+      method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined,
+    });
+    const res=await accountApi(req,path,{
+      query,identity:async()=>({id:account,verified:true}),notificationsAvailable:true,
+      notify:async(sub,invite)=>{delivery.push({endpoint:sub.endpoint,invite});},
+    });
+    const data=await res.json();
+    assert.equal(res.status,status,JSON.stringify({path,data}));
+    return data;
+  }
+  const device = (account: string) => {
+    const key = createECDH('prime256v1');
+    key.generateKeys();
+    return { endpoint:'https://fcm.googleapis.com/fcm/send/'+account, keys:{ p256dh:key.getPublicKey().toString('base64url'), auth:randomBytes(16).toString('base64url') } };
+  };
+  const game = async (code:string) => (await (await handleApi(new Request('https://example.com/api/games/'+code),'games/'+code,{query})).json());
+  try {
+    const people=['richie','maya','sam','leo','nina'];
+    for(const p of people) {
+      await hit(p,'profile',{username:p});
+      await hit(p,'subscription',{subscription:device(p)});
+    }
+    for(const p of people.slice(1)) {
+      await hit(p,'friends',{username:'richie',action:'request'}); // requests from richie wait 8 seconds apart
+      await hit('richie','friends',{username:p,action:'accept'});
+    }
+    await hit('richie','profile/look',{nickname:'<b>',look:'🦊'},400);
+    await hit('richie','profile/look',{nickname:'Richie',look:'not an emoji'},400);
+    const look=await hit('richie','profile/look',{nickname:'  Richie  R ',look:'🦊'});
+    assert.equal(look.nickname,'Richie R');assert.equal(look.look,'🦊');
+    await hit('maya','profile/look',{nickname:'',look:'initial'});
+    const social=await hit('richie','social');
+    assert.equal(social.friends.find((f:{username:string})=>f.username==='maya').look,'initial');
+    assert.deepEqual(social.tables,[]);
+
+    const table=await hit('richie','nudges',{usernames:['maya']});
+    let g=await game(table.code);
+    assert.equal(g.playerCount,2);
+    assert.deepEqual(g.players[0],{id:'player-0',user:'richie',name:'Richie R',emoji:'🦊'});
+    await hit('richie','nudges',{usernames:['sam']},409); // new tables still wait 90 seconds
+    await db.query("UPDATE palace_accounts_preview.profiles SET last_nudge=now()-interval '5 seconds' WHERE username='richie'");
+    const more=await hit('richie','nudges',{usernames:['sam','leo'],inviteId:table.invite});
+    assert.equal(more.code,table.code);assert.equal(more.sent,2);
+    assert.deepEqual(delivery.filter(d=>d.invite===table.invite).map(d=>d.endpoint.split('/').pop()).sort(),['leo','maya','sam']);
+    g=await game(table.code);
+    assert.equal(g.playerCount,4);
+    await db.query("UPDATE palace_accounts_preview.profiles SET last_nudge=null WHERE username='richie'");
+    await hit('richie','nudges',{usernames:['sam'],inviteId:table.invite},409); // already invited
+    await hit('maya','nudges',{usernames:['sam'],inviteId:table.invite},409); // not maya's table
+    const seat=await hit('maya','invites/join',{inviteId:table.invite,playerEmoji:'🐸'});
+    assert.equal(seat.playerId,'player-1');
+    assert.deepEqual(seat.players[1],{id:'player-1',user:'maya',name:'maya',emoji:'M'});
+    await hit('sam','invites/join',{inviteId:table.invite,playerEmoji:'🦝'});
+    assert.equal((await game(table.code)).players[2].emoji,'🦝');
+    assert.deepEqual((await hit('richie','social')).tables.map((t:{members:string[]})=>t.members),[['maya','sam']]);
+    assert.deepEqual((await hit('sam','social')).tables.map((t:{members:string[]})=>t.members),[['richie']]);
+    assert.deepEqual((await hit('leo','social')).tables,[]); // leo never sat down
+  } finally { await db.close(); }
+});

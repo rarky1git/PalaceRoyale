@@ -75,6 +75,9 @@ const ddl = [
     recipient text NOT NULL REFERENCES ${schema}.profiles(id), PRIMARY KEY(invite,recipient)
   )`,
   `CREATE INDEX IF NOT EXISTS invite_members_recipient ON ${schema}.invite_members(recipient)`,
+  `ALTER TABLE ${schema}.profiles ADD COLUMN IF NOT EXISTS nickname text`,
+  `ALTER TABLE ${schema}.profiles ADD COLUMN IF NOT EXISTS look text`,
+  `ALTER TABLE ${schema}.invite_members ADD COLUMN IF NOT EXISTS joined boolean NOT NULL DEFAULT false`,
 ];
 const ready = new WeakMap<QueryFn, Promise<void>>();
 function setup(query: QueryFn) {
@@ -107,6 +110,23 @@ function validateStats(value: unknown, round: boolean): Stats | null {
   }
   if (stats.gamesPlayed < 1 || (round && stats.gamesPlayed !== 1)) return null;
   return stats.gold + stats.silver + stats.bronze + stats.losses <= stats.gamesPlayed ? stats : null;
+}
+const nicknamePattern = /^[\p{L}\p{N}][\p{L}\p{N} '._-]{0,19}$/u;
+const emojiPattern = /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200d\ufe0f]+$/u;
+/** A player's look is their initial or one short emoji. */
+function validLook(value: unknown): string | null {
+  if (value === 'initial') return 'initial';
+  if (typeof value !== 'string' || !value || value.length > 32) return null;
+  const chars = Array.from(value);
+  return chars.length <= 8 && emojiPattern.test(value) && /\p{Extended_Pictographic}/u.test(value) ? value : null;
+}
+type Me = { user: string; name: string; emoji: string };
+function seatFor(profile: Record<string, unknown>): Me {
+  const user = String(profile.username);
+  const name = typeof profile.nickname === 'string' && profile.nickname ? profile.nickname : user;
+  const look = validLook(profile.look);
+  const emoji = look === 'initial' ? Array.from(name)[0].toUpperCase() : look ?? '⚔️';
+  return { user, name, emoji };
 }
 function vapid() {
   const privateKey = process.env.PALACE_PUSH_PRIVATE_KEY ?? '';
@@ -152,17 +172,102 @@ async function totals(query: QueryFn, id: string) {
 }
 
 async function friendList(query: QueryFn, id: string) {
-  return query(`SELECT p.username, f.accepted, f.requested_by=$1 AS outgoing,
+  return query(`SELECT p.username, p.nickname, p.look, f.accepted, f.requested_by=$1 AS outgoing,
     f.accepted AND EXISTS (SELECT 1 FROM ${schema}.subscriptions s WHERE s.account=p.id) AS notifications
     FROM ${schema}.friends f JOIN ${schema}.profiles p ON p.id=CASE WHEN f.lo=$1 THEN f.hi ELSE f.lo END
     WHERE f.lo=$1 OR f.hi=$1 ORDER BY p.username LIMIT 100`, [id]);
 }
 
-async function sendNudge(query: QueryFn, id: string, name: string, targets: string[], send: Deps['notify']) {
+/** Recent tables that started with at least one friend, for one-tap rematches. */
+async function recentTables(query: QueryFn, id: string) {
+  const rows = await query(`SELECT i.id, i.created_at, ARRAY(
+      SELECT p.username FROM (
+        SELECT i.sender AS account UNION SELECT m.recipient FROM ${schema}.invite_members m WHERE m.invite=i.id AND m.joined
+      ) seated JOIN ${schema}.profiles p ON p.id=seated.account
+      JOIN ${schema}.friends f ON f.lo=least(p.id,$1) AND f.hi=greatest(p.id,$1) AND f.accepted
+      WHERE seated.account<>$1 ORDER BY p.username
+    ) AS members
+    FROM ${schema}.invites i
+    WHERE (i.sender=$1 OR EXISTS (SELECT 1 FROM ${schema}.invite_members m WHERE m.invite=i.id AND m.recipient=$1 AND m.joined))
+      AND EXISTS (SELECT 1 FROM ${schema}.invite_members m WHERE m.invite=i.id AND m.joined)
+      AND i.created_at>now()-interval '60 days'
+    ORDER BY i.created_at DESC LIMIT 20`, [id]);
+  const seen = new Set<string>();
+  const tables: { id: string; at: unknown; members: string[] }[] = [];
+  for (const row of rows) {
+    const members = Array.isArray(row.members) ? row.members.map(String) : [];
+    const key = members.join(',');
+    if (!members.length || seen.has(key)) continue;
+    seen.add(key);
+    tables.push({ id: String(row.id), at: row.created_at, members });
+    if (tables.length === 3) break;
+  }
+  return tables;
+}
+
+async function pushInvite(query: QueryFn, invite: string, recipients: string[] | null, send: Deps['notify']) {
+  const devices = await query(`SELECT account,endpoint,p256dh,auth FROM (
+      SELECT s.*, row_number() OVER(PARTITION BY s.account ORDER BY touched_at DESC) AS rn
+      FROM ${schema}.subscriptions s JOIN ${schema}.invite_members m ON m.recipient=s.account
+      WHERE m.invite=$1 AND ($2::text[] IS NULL OR m.recipient=ANY($2::text[]))
+    ) recent WHERE rn<=3`, [invite, recipients]);
+  const delivered = new Set<string>();
+  await Promise.all(devices.map(async d => {
+    const sub = subscription({ endpoint: d.endpoint, keys: { p256dh: d.p256dh, auth: d.auth } });
+    if (!sub) return;
+    try {
+      await (send ?? notify)(sub, invite);
+      delivered.add(String(d.account));
+    } catch (e) {
+      if ([404,410].includes((e as { statusCode?: number })?.statusCode ?? 0)) {
+        await query(`DELETE FROM ${schema}.subscriptions WHERE account=$1 AND endpoint=$2`, [d.account,d.endpoint]).catch(() => {});
+      }
+    }
+  }));
+  return delivered.size;
+}
+
+/** Nudges more friends to a table the sender already has open. */
+async function addToTable(query: QueryFn, id: string, invite: string, targets: string[], send: Deps['notify']) {
+  await ensureSchema(query);
+  const [result] = await query(`WITH mine AS (
+      SELECT i.id, i.game_code FROM ${schema}.invites i JOIN games g ON g.code=i.game_code
+      WHERE i.id=$2 AND i.sender=$1 AND i.created_at>now()-interval '30 minutes' AND g.data->'state'='null'::jsonb
+    ), candidates AS MATERIALIZED (
+      SELECT p.id FROM ${schema}.profiles p JOIN ${schema}.friends f
+      ON f.lo=least(p.id,$1) AND f.hi=greatest(p.id,$1) AND f.accepted
+      WHERE p.username=ANY($3::text[]) AND p.id<>$1 AND EXISTS (SELECT 1 FROM ${schema}.subscriptions s WHERE s.account=p.id)
+        AND NOT EXISTS (SELECT 1 FROM ${schema}.invite_members m WHERE m.invite=$2 AND m.recipient=p.id)
+    ), allowed AS (
+      UPDATE ${schema}.profiles AS p SET last_nudge=now()
+      WHERE p.id=$1 AND (last_nudge IS NULL OR last_nudge < now()-interval '3 seconds')
+        AND EXISTS (SELECT 1 FROM mine)
+        AND (SELECT count(*) FROM candidates)=cardinality($3::text[])
+        AND (SELECT count(*) FROM ${schema}.invite_members WHERE invite=$2)+cardinality($3::text[])<=7
+        AND EXISTS (SELECT 1 FROM ${schema}.subscriptions s WHERE s.account=p.id)
+      RETURNING p.id
+    ), members AS (
+      INSERT INTO ${schema}.invite_members(invite,recipient) SELECT $2,candidates.id FROM candidates,allowed RETURNING recipient
+    ), grow AS (
+      UPDATE games SET data=jsonb_set(data,'{playerCount}',to_jsonb((data->>'playerCount')::integer+cardinality($3::text[]))), updated_at=now()
+      WHERE code=(SELECT game_code FROM mine) AND EXISTS (SELECT 1 FROM allowed) RETURNING code
+    )
+    SELECT (SELECT count(*)::integer FROM members) AS sent,
+      (SELECT COALESCE(array_agg(recipient),'{}') FROM members) AS added,
+      (SELECT code FROM grow) AS code`, [id, invite, targets]);
+  if (result?.sent !== targets.length || typeof result?.code !== 'string') {
+    return failure('Those friends can’t be added to this table. They may already be invited, have notifications off, or the table may be full or closed.', 409);
+  }
+  const added = (result.added as unknown[]).map(String);
+  const pushAccepted = await pushInvite(query, invite, added, send);
+  return response({ code: result.code, invite, sent: targets.length, pushAccepted, playerId: 'player-0' });
+}
+
+async function sendNudge(query: QueryFn, id: string, me: Me, targets: string[], send: Deps['notify']) {
   await ensureSchema(query);
   const invite = randomUUID();
   const code = Array.from({length: 6}, () => chars[randomInt(chars.length)]).join('');
-  const game = { code, inviteOnly: true, playerCount: targets.length + 1, hostId: 'player-0', players: [{ id: 'player-0', name, emoji: '⚔️' }], state: null, createdAt: Date.now() };
+  const game = { code, inviteOnly: true, playerCount: targets.length + 1, hostId: 'player-0', players: [{ id: 'player-0', ...me }], state: null, createdAt: Date.now() };
   const [created] = await query(`WITH candidates AS MATERIALIZED (
       SELECT p.id FROM ${schema}.profiles p JOIN ${schema}.friends f
       ON f.lo=least(p.id,$1) AND f.hi=greatest(p.id,$1) AND f.accepted
@@ -181,26 +286,9 @@ async function sendNudge(query: QueryFn, id: string, name: string, targets: stri
       INSERT INTO ${schema}.invite_members(invite,recipient) SELECT invite.id,candidates.id FROM invite,candidates RETURNING recipient
     )
     SELECT (SELECT count(*)::integer FROM members) AS sent`, [id, targets, code, JSON.stringify(game), invite]);
-  if (created?.sent !== targets.length) return failure('Nudges require notifications on both sides and a 90-second pause between sends. Refresh your friends and try again.', 409);
-
-  const devices = await query(`SELECT account,endpoint,p256dh,auth FROM (
-      SELECT s.*, row_number() OVER(PARTITION BY s.account ORDER BY touched_at DESC) AS rn
-      FROM ${schema}.subscriptions s JOIN ${schema}.invite_members m ON m.recipient=s.account WHERE m.invite=$1
-    ) recent WHERE rn<=3`, [invite]);
-  const delivered = new Set<string>();
-  await Promise.all(devices.map(async d => {
-    const sub = subscription({ endpoint: d.endpoint, keys: { p256dh: d.p256dh, auth: d.auth } });
-    if (!sub) return;
-    try {
-      await (send ?? notify)(sub, invite);
-      delivered.add(String(d.account));
-    } catch (e) {
-      if ([404,410].includes((e as { statusCode?: number })?.statusCode ?? 0)) {
-        await query(`DELETE FROM ${schema}.subscriptions WHERE account=$1 AND endpoint=$2`, [d.account,d.endpoint]).catch(() => {});
-      }
-    }
-  }));
-  return response({ code, invite, sent: targets.length, pushAccepted: delivered.size, playerId: 'player-0' });
+  if (created?.sent !== targets.length) return failure('Nudges require notifications on both sides and a 90-second pause between new tables. Refresh your friends and try again.', 409);
+  const pushAccepted = await pushInvite(query, invite, null, send);
+  return response({ code, invite, sent: targets.length, pushAccepted, playerId: 'player-0' });
 }
 
 export async function accountApi(req: Request, tail: string, deps: Deps): Promise<Response> {
@@ -234,9 +322,17 @@ export async function accountApi(req: Request, tail: string, deps: Deps): Promis
         if (!existing) return failure('That username is taken.', 409);
       }
     }
-    const [profile] = await query(`SELECT username FROM ${schema}.profiles WHERE id=$1`, [id]);
-    if ((method === 'GET' || method === 'POST') && tail === 'profile') {
-      return response({ username: profile?.username ?? null, ...(await totals(query,id)), pushKey });
+    if (method === 'POST' && tail === 'profile/look') {
+      const nickname = typeof body.nickname === 'string' ? body.nickname.trim().replace(/\s+/g, ' ') : '';
+      if (nickname && !nicknamePattern.test(nickname)) return failure('Use up to 20 letters, numbers, spaces or . _ - \' for your nickname.');
+      const look = validLook(body.look);
+      if (!look) return failure('Choose your initial or one emoji.');
+      const [saved] = await query(`UPDATE ${schema}.profiles SET nickname=$2, look=$3 WHERE id=$1 RETURNING id`, [id, nickname || null, look]);
+      if (!saved) return failure('Choose your username first.', 409);
+    }
+    const [profile] = await query(`SELECT username, nickname, look FROM ${schema}.profiles WHERE id=$1`, [id]);
+    if ((method === 'GET' || method === 'POST') && (tail === 'profile' || tail === 'profile/look')) {
+      return response({ username: profile?.username ?? null, nickname: profile?.nickname ?? null, look: profile?.look ?? null, ...(await totals(query,id)), pushKey });
     }
     if (!profile) return failure('Choose your username first.', 409);
     if (method === 'GET' && tail === 'social') {
@@ -248,7 +344,7 @@ export async function accountApi(req: Request, tail: string, deps: Deps): Promis
         JOIN games g ON g.code=i.game_code AND g.data->'state'='null'::jsonb
         WHERE m.recipient=$1 AND i.created_at>now()-interval '30 minutes'
         ORDER BY i.created_at DESC LIMIT 20`, [id]);
-      return response({ friends: await friendList(query,id), invites });
+      return response({ friends: await friendList(query,id), invites, tables: await recentTables(query,id) });
     }
     if (method !== 'POST') return failure('Not found.', 404);
     if (tail === 'stats/import' || tail === 'stats/round') {
@@ -302,8 +398,10 @@ export async function accountApi(req: Request, tail: string, deps: Deps): Promis
     }
     if (tail === 'invites/join') {
       if (typeof body.inviteId !== 'string' || !uuid.test(body.inviteId)) return failure('Invalid game invite.');
-      const username = String(profile.username);
-      const emoji = typeof body.playerEmoji === 'string' ? Array.from(body.playerEmoji).slice(0,8).join('') : '⚔️';
+      const me = seatFor(profile);
+      const username = me.user;
+      const fallback = typeof body.playerEmoji === 'string' ? Array.from(body.playerEmoji).slice(0,8).join('') : '⚔️';
+      const emoji = profile.look ? me.emoji : fallback;
       const [grant] = await query(`SELECT i.game_code FROM ${schema}.invite_members m
         JOIN ${schema}.invites i ON i.id=m.invite
         JOIN ${schema}.friends f ON f.lo=least(i.sender,$1) AND f.hi=greatest(i.sender,$1) AND f.accepted
@@ -311,15 +409,17 @@ export async function accountApi(req: Request, tail: string, deps: Deps): Promis
       if (typeof grant?.game_code !== 'string') return failure('This game invite is unavailable or has expired.',404);
       const code = grant.game_code;
       const [updated] = await query(`UPDATE games SET data=jsonb_set(data,'{players}',data->'players' || jsonb_build_array(
-        jsonb_build_object('id','player-' || jsonb_array_length(data->'players'),'name',$2::text,'emoji',$3::text))), updated_at=now()
+        jsonb_build_object('id','player-' || jsonb_array_length(data->'players'),'name',$4::text,'emoji',$3::text,'user',$2::text))), updated_at=now()
         WHERE code=$1 AND data->>'inviteOnly'='true' AND data->'state'='null'::jsonb
           AND jsonb_array_length(data->'players') < (data->>'playerCount')::integer
+          AND NOT (data->'players' @> jsonb_build_array(jsonb_build_object('user',$2::text)))
           AND NOT (data->'players' @> jsonb_build_array(jsonb_build_object('name',$2::text)))
-        RETURNING data`, [code, username,emoji]);
+        RETURNING data`, [code, username, emoji, me.name]);
       const [existing] = updated ? [updated] : await query("SELECT data FROM games WHERE code=$1 AND data->>'inviteOnly'='true'", [code]);
-      const game = existing?.data as {players: {id:string;name:string}[];state?: unknown} | undefined;
-      const seat = game?.players.find(p => p.name===username);
+      const game = existing?.data as {players: {id:string;name:string;user?:string}[];state?: unknown} | undefined;
+      const seat = game?.players.find(p => p.user===username || (!p.user && p.name===username));
       if (!seat || !game) return failure('That lobby is full or has already started.',409);
+      await query(`UPDATE ${schema}.invite_members SET joined=true WHERE invite=$1 AND recipient=$2`, [body.inviteId, id]);
       return response({code,playerId:seat.id,players:game.players});
     }
     if (tail === 'nudges') {
@@ -327,7 +427,11 @@ export async function accountApi(req: Request, tail: string, deps: Deps): Promis
       if (!Array.isArray(body.usernames) || body.usernames.length < 1 || body.usernames.length > 7
         || body.usernames.some(x => typeof x !== 'string' || !handle.test(x) || x === profile.username)
         || new Set(body.usernames).size !== body.usernames.length) return failure('Select one to seven friends.');
-      return await sendNudge(query,id,String(profile.username),body.usernames,deps.notify);
+      if (body.inviteId !== undefined) {
+        if (typeof body.inviteId !== 'string' || !uuid.test(body.inviteId)) return failure('Invalid table.');
+        return await addToTable(query,id,body.inviteId,body.usernames,deps.notify);
+      }
+      return await sendNudge(query,id,seatFor(profile),body.usernames,deps.notify);
     }
     return failure('Not found.', 404);
   } catch (err) {

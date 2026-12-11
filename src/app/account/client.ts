@@ -12,8 +12,10 @@ export const auth = import.meta.env.VITE_PALACE_ACCOUNTS_ENABLED === '1' && endp
   ? createAuthClient(endpoint, { adapter: BetterAuthReactAdapter({ fetchOptions: { credentials: 'include' } }) })
   : null;
 export type Identity = { id: string; email: string };
-export type Profile = { username: string | null; stats: PlayerStats; imported: boolean; pushKey: string | null };
-export type Friend = { username: string; accepted: boolean; outgoing: boolean; notifications: boolean };
+export type Profile = { username: string | null; nickname?: string | null; look?: string | null; stats: PlayerStats; imported: boolean; pushKey: string | null };
+export type Friend = { username: string; nickname?: string | null; look?: string | null; accepted: boolean; outgoing: boolean; notifications: boolean };
+/** A recent table that started with friends, for one-tap rematches. */
+export type RecentTable = { id: string; at: string; members: string[] };
 export type Invite = { id: string; username: string; created_at: string };
 export function message(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';

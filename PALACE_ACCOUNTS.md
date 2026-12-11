@@ -21,6 +21,27 @@ can claim one seat. Validating a VAPID send is not proof of device delivery.
 On iOS/iPadOS, add Palace Royale to the Home Screen and open the web app before
 turning notifications on.
 
+## Profile page and table
+
+The profile page (home profile icon, `/?view=friends`) puts your profile and
+seat look on one side and starting a game on the other. Your nickname and seat
+picture (your initial or an emoji) are saved to your account and used when you
+host or join a friends table.
+
+Nudging a friend opens your table right on the profile page. You can keep
+nudging friends onto the same table (up to 8 seats), watch each one sit down,
+pick 1 to 3 decks (at least one deck per 5 players), and start with whoever has
+arrived. Friends still on the way when you start can't join that game.
+**Rematch** cards list your last tables that started with friends and nudge
+that whole group onto a new table. **Close table** removes the lobby and its
+invites. A new table still needs a 90-second pause after the last one; adding
+friends to an open table only needs a few seconds between nudges.
+
+Arrivals are read by polling the lobby every 2 seconds, so no realtime setup is
+needed. Nudges use the existing web push setup below. Schema changes
+(`profiles.nickname`, `profiles.look`, `invite_members.joined`) are added
+automatically on first use.
+
 ## Rollout
 
 - The browser reaches Neon Auth through this site's own `/api/auth/*` route
