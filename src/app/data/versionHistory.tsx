@@ -607,6 +607,25 @@ export function V060Content() {
   );
 }
 
+function V092Content() {
+  return (
+    <>
+      <FeatureSection emoji="👤" title="Your Palace Royale profile">
+        <p>Use <strong className="text-white">Sign in</strong> on Home to create an account and pick a username. Once signed in, the button becomes your profile icon, and you stay signed in through lobbies and games. You can still play as a guest.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="🏆" title="Bring your browser stats">
+        <p>If this browser has guest stats for this site, you can review them before adding them to your account. Confirm the transfer to see your saved totals, or choose <strong className="text-white">Not now</strong>. Your browser copy stays intact.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="🤝" title="Find friends and start a group game">
+        <p>Add friends by username in <strong className="text-white">Profile &amp; Friends</strong>. You can also get there from <strong className="text-white">Online Multiplayer → Create Game</strong>.</p>
+        <p>When notifications are available and you and your friends have turned them on, select up to seven friends and nudge them into one private lobby.</p>
+      </FeatureSection>
+    </>
+  );
+}
+
 // ---- Version history data structure ----
 
 export interface VersionEntry {
@@ -621,6 +640,12 @@ export interface VersionEntry {
  * Add new entries to the TOP of this array with each release.
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: '0.9.2',
+    date: 'December 2026',
+    summary: 'Optional accounts, browser stats transfer, and private games with friends',
+    Content: V092Content,
+  },
   {
     version: '0.9.1',
     date: 'December 2026',
