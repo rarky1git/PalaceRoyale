@@ -1,4 +1,5 @@
 import { usePalaceAccount } from '../account/context';
+import { SeatFace } from '../lib/avatar';
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router';
@@ -1138,7 +1139,7 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
             {isMultiplayer && chatMessages?.[myPlayerId] && (
               <ChatBubble text={chatMessages[myPlayerId].text} msgId={chatMessages[myPlayerId].msgId} position="above" />
             )}
-            <span className="seat-plaque-emoji" aria-hidden="true">{me.emoji || playerEmoji || DEFAULT_EMOJI}</span>
+            <span className="seat-plaque-emoji" aria-hidden="true"><SeatFace image={me.image} emoji={me.emoji || playerEmoji || DEFAULT_EMOJI} /></span>
             <span className="truncate">{me.name}</span>
             {formatStatsText(me.stats) && <span className="text-[10px] text-amber-900/80">{formatStatsText(me.stats)}</span>}
           </div>

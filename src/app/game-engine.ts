@@ -25,6 +25,7 @@ export interface Player {
   id: string;
   name: string;
   emoji?: string; // Player's chosen emoji avatar
+  image?: string; // Account seat picture (/api/avatar/...); effects still use emoji
   hand: Card[];
   palace: PalaceSlot[];
   setupPhase: 'select-facedown' | 'select-faceup' | 'done';
@@ -146,7 +147,7 @@ export function shuffle<T>(arr: T[]): T[] {
 
 // ---- Game Init ----
 
-export function initGame(playerNames: string[], dealerIndex: number = 0, numberOfDecks: number = 1, playerEmojis?: string[]): GameState {
+export function initGame(playerNames: string[], dealerIndex: number = 0, numberOfDecks: number = 1, playerEmojis?: string[], playerImages?: (string | undefined)[]): GameState {
   const clampedDecks = Math.max(1, Math.min(MAX_DECKS, numberOfDecks));
   const combined: Card[] = [];
   for (let d = 0; d < clampedDecks; d++) {
@@ -157,6 +158,7 @@ export function initGame(playerNames: string[], dealerIndex: number = 0, numberO
     id: `player-${i}`,
     name,
     emoji: playerEmojis?.[i],
+    ...(playerImages?.[i] ? { image: playerImages[i] } : {}),
     hand: [],
     palace: [
       { faceDown: null, faceUp: null },

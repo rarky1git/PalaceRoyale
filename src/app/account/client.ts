@@ -12,8 +12,34 @@ export const auth = import.meta.env.VITE_PALACE_ACCOUNTS_ENABLED === '1' && endp
   ? createAuthClient(endpoint, { adapter: BetterAuthReactAdapter({ fetchOptions: { credentials: 'include' } }) })
   : null;
 export type Identity = { id: string; email: string };
-export type Profile = { username: string | null; nickname?: string | null; look?: string | null; stats: PlayerStats; imported: boolean; pushKey: string | null };
-export type Friend = { username: string; nickname?: string | null; look?: string | null; accepted: boolean; outgoing: boolean; notifications: boolean };
+export type Profile = { username: string | null; nickname?: string | null; look?: string | null; image?: string | null; showOnline?: boolean; stats: PlayerStats; imported: boolean; pushKey: string | null };
+export type Friend = { username: string; nickname?: string | null; look?: string | null; image?: string | null; online?: boolean; accepted: boolean; outgoing: boolean; notifications: boolean };
+/** A named group of friends the player can nudge in one tap. */
+export type Crew = { id: string; name: string; members: string[] };
+export { safeImage } from '../lib/avatar';
+/** Crops to the middle square, shrinks to 160px and re-encodes, so the upload is small and stripped of photo details. */
+export async function squareImage(file: File): Promise<string> {
+  if (!/^image\//.test(file.type)) throw Error('Pick a picture file.');
+  if (file.size > 25 * 1024 * 1024) throw Error('That picture is too large.');
+  const bitmap = await createImageBitmap(file).catch(() => { throw Error('That picture couldn’t be opened. Try a JPEG or PNG.'); });
+  const side = Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw Error('This browser can’t resize pictures.');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 160, 160);
+  bitmap.close();
+  for (const [type, quality] of [['image/webp', 0.82], ['image/jpeg', 0.82], ['image/jpeg', 0.6]] as const) {
+    const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, type, quality));
+    if (!blob || blob.type !== type || blob.size > 46 * 1024) continue;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+  }
+  throw Error('That picture couldn’t be made small enough. Try another.');
+}
 /** A recent table that started with friends, for one-tap rematches. */
 export type RecentTable = { id: string; at: string; members: string[] };
 export type Invite = { id: string; username: string; created_at: string };

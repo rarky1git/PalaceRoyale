@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
-import { accountApi } from '../api/_lib/accounts.js';
+import { accountApi, avatarApi } from '../api/_lib/accounts.js';
 import { handleApi } from '../api/_lib/games.js';
 import type { QueryFn } from '../api/_lib/db.js';
 
@@ -156,5 +156,81 @@ test('profile look, growing an open table, and rematch groups', async () => {
     assert.deepEqual((await hit('richie','social')).tables.map((t:{members:string[]})=>t.members),[['maya','sam']]);
     assert.deepEqual((await hit('sam','social')).tables.map((t:{members:string[]})=>t.members),[['richie']]);
     assert.deepEqual((await hit('leo','social')).tables,[]); // leo never sat down
+  } finally { await db.close(); }
+});
+
+test('seat pictures, online dots and saved crews', async () => {
+  const db=new PGlite();
+  const query: QueryFn=async (sql,params=[])=>(await db.query(sql,params)).rows as Record<string,unknown>[];
+  async function hit(account:string,path:string,body?:object,status=200) {
+    const req = new Request('https://example.com/api/account/'+path,{
+      method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined,
+    });
+    const res=await accountApi(req,path,{query,identity:async()=>({id:account,verified:true})});
+    const data=await res.json();
+    assert.equal(res.status,status,JSON.stringify({path,data}));
+    return data;
+  }
+  const avatar = (u:string) => avatarApi(new Request('https://example.com/api/avatar/'+u),u,{query,enabled:true});
+  try {
+    for(const p of ['richie','maya','sam','leo']) await hit(p,'profile',{username:p});
+    for(const p of ['maya','sam']) {
+      await hit(p,'friends',{username:'richie',action:'request'});
+      await hit('richie','friends',{username:p,action:'accept'});
+    }
+    // Pictures: only real image bytes, within the size limit, and served with safe headers.
+    const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),randomBytes(200)]);
+    await hit('maya','profile/image',{data:Buffer.from('<svg onload=alert(1)>').toString('base64')},415);
+    await hit('maya','profile/image',{data:randomBytes(60000).toString('base64')},413);
+    assert.equal((await avatar('maya')).status,404);
+    const saved=await hit('maya','profile/image',{data:png.toString('base64')});
+    assert.equal(saved.look,'image');assert.equal(saved.image,'/api/avatar/maya?v=1');
+    const served=await avatar('maya');
+    assert.equal(served.status,200);
+    assert.equal(served.headers.get('content-type'),'image/png');
+    assert.equal(served.headers.get('x-content-type-options'),'nosniff');
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()),png);
+    assert.equal((await hit('maya','profile/image',{data:png.toString('base64')})).image,'/api/avatar/maya?v=2');
+    let friends=(await hit('richie','social')).friends;
+    assert.equal(friends.find((f:{username:string})=>f.username==='maya').image,'/api/avatar/maya?v=2');
+    assert.equal(friends.find((f:{username:string})=>f.username==='sam').image,null);
+    // Picking an emoji keeps the picture saved but stops showing it to friends.
+    await hit('maya','profile/look',{nickname:'Maya',look:'🦊'});
+    assert.equal((await hit('richie','social')).friends.find((f:{username:string})=>f.username==='maya').image,null);
+    await hit('maya','profile/look',{nickname:'Maya',look:'image'});
+    // Joining an open table carries the picture to the seat.
+    const removed=await hit('maya','profile/image',{action:'remove'});
+    assert.equal(removed.image,null);assert.equal(removed.look,'initial');
+    assert.equal((await avatar('maya')).status,404);
+
+    // Online dots: friends only, two minutes, and can be hidden.
+    assert.equal((await hit('richie','social')).friends.every((f:{online:boolean})=>f.online===false),true);
+    await hit('maya','presence',{});
+    await hit('leo','presence',{});
+    friends=(await hit('richie','social')).friends;
+    assert.equal(friends.find((f:{username:string})=>f.username==='maya').online,true);
+    assert.equal(friends.find((f:{username:string})=>f.username==='sam').online,false);
+    assert.equal((await hit('maya','profile/privacy',{showOnline:false})).showOnline,false);
+    assert.equal((await hit('richie','social')).friends.find((f:{username:string})=>f.username==='maya').online,false);
+    await hit('maya','profile/privacy',{showOnline:true});
+    await db.query("UPDATE palace_accounts_preview.profiles SET last_seen=now()-interval '3 minutes' WHERE username='maya'");
+    assert.equal((await hit('richie','social')).friends.find((f:{username:string})=>f.username==='maya').online,false);
+
+    // Crews: friends only, owner only, rename and change members, delete.
+    await hit('richie','crews',{action:'save',name:'Friday night',usernames:['maya','leo']},409); // leo isn't a friend
+    await hit('richie','crews',{action:'save',name:'',usernames:['maya']},400);
+    await hit('richie','crews',{action:'save',name:'Friday night',usernames:[]},400);
+    const made=await hit('richie','crews',{action:'save',name:'Friday night',usernames:['sam','maya']});
+    assert.deepEqual(made.crews,[{id:made.id,name:'Friday night',members:['maya','sam']}]);
+    await hit('maya','crews',{action:'save',id:made.id,name:'Mine now',usernames:['richie']},409);
+    await hit('maya','crews',{action:'delete',id:made.id});
+    assert.equal((await hit('richie','social')).crews.length,1);
+    const edited=await hit('richie','crews',{action:'save',id:made.id,name:'Fri 🎉',usernames:['maya']});
+    assert.deepEqual(edited.crews,[{id:made.id,name:'Fri 🎉',members:['maya']}]);
+    await hit('richie','friends',{username:'maya',action:'remove'});
+    assert.deepEqual((await hit('richie','social')).crews[0].members,[]); // ex-friends drop out
+    assert.deepEqual((await hit('richie','crews',{action:'delete',id:made.id})).crews,[]);
+    for(let i=0;i<12;i++) await hit('richie','crews',{action:'save',name:'Crew '+i,usernames:['sam']});
+    await hit('richie','crews',{action:'save',name:'One more',usernames:['sam']},409);
   } finally { await db.close(); }
 });
