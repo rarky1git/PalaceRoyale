@@ -23,6 +23,13 @@ turning notifications on.
 
 ## Rollout
 
+- The browser reaches Neon Auth through this site's own `/api/auth/*` route
+  (`api/_lib/auth-proxy.ts`), which forwards to `VITE_NEON_AUTH_URL` (or
+  `NEON_AUTH_BASE_URL`) and returns Neon's session cookie as a first-party
+  cookie. Without it, Safari and every iOS browser block the cookie, the
+  session comes back empty after a correct password, and sign-in loops.
+  The proxy passes the browser's own origin, so the site's hostname must still
+  be a trusted origin in Neon Auth.
 - Use a separate Neon branch with its own Auth URL/keyset for a real Preview
   test. Add the preview or production hostname as a trusted origin if needed.
 - Set `PALACE_ACCOUNTS_ENABLED=1` and `VITE_PALACE_ACCOUNTS_ENABLED=1` only in

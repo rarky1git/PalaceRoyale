@@ -2,7 +2,12 @@ import { createAuthClient } from '@neondatabase/auth';
 import { BetterAuthReactAdapter } from '@neondatabase/auth/react/adapters';
 import type { PlayerStats } from '../game-engine';
 
-const endpoint = import.meta.env.VITE_NEON_AUTH_URL as string | undefined;
+// VITE_NEON_AUTH_URL turns accounts on. The browser still talks to Neon Auth
+// through this site's own /api/auth proxy, so the session cookie is first-party
+// and survives browsers that block third-party cookies (Safari, every iOS browser).
+const endpoint = import.meta.env.VITE_NEON_AUTH_URL
+  ? (typeof location === 'undefined' ? undefined : new URL('/api/auth', location.origin).href)
+  : undefined;
 export const auth = import.meta.env.VITE_PALACE_ACCOUNTS_ENABLED === '1' && endpoint
   ? createAuthClient(endpoint, { adapter: BetterAuthReactAdapter({ fetchOptions: { credentials: 'include' } }) })
   : null;
