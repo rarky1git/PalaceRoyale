@@ -1,3 +1,4 @@
+import { usePalaceAccount } from '../account/context';
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router';
@@ -501,40 +502,47 @@ export function GameBoard({ gameState, myPlayerId, onStateChange, isMultiplayer,
     return () => clearTimeout(timer);
   }, [gameState.version, isSetup, isMultiplayer]);
 
+  const account = usePalaceAccount();
   // Inject local player's stats into game state so opponents can see them (once on start)
   const statsInjectedRef = useRef(false);
   useEffect(() => {
-    if (statsInjectedRef.current || !me) return;
+    if (statsInjectedRef.current || !me || !account.ready) return;
     if (me.stats) { statsInjectedRef.current = true; return; } // already set
-    const localStats = loadLocalStats();
+    const localStats = account.profile?.username ? account.profile.stats : loadLocalStats();
     statsInjectedRef.current = true;
     onStateChange(setPlayerStats(gameState, myPlayerId, localStats));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameState.version]);
+  }, [gameState.version, account.ready, account.profile?.username]);
 
   // Save updated rankings to localStorage when game ends
   const ranksSavedRef = useRef(false);
   useEffect(() => {
-    if (!isFinished || ranksSavedRef.current || !gameState.loser) return;
+    if (!isFinished || ranksSavedRef.current || !gameState.loser || !account.ready || (account.identity && !account.profile)) return;
     ranksSavedRef.current = true;
     const ranked = computeGameRankings(gameState);
     const myRankIndex = ranked.indexOf(myPlayerId);
     if (myRankIndex === -1) return;
     const myRank = myRankIndex + 1; // 1-based
     const totalPlayers = gameState.players.length;
-    const prevStats = loadLocalStats();
+    const signed = Boolean(account.profile?.username && gameState.roundId);
+    const prevStats = signed ? account.profile!.stats : loadLocalStats();
     const newStats: PlayerStats = { ...prevStats, gamesPlayed: prevStats.gamesPlayed + 1 };
     if (myRank === 1) newStats.gold++;
     else if (myRank === 2) newStats.silver++;
     else if (myRank === 3 && totalPlayers >= 4) newStats.bronze++;
     else if (myRank === totalPlayers) newStats.losses++;
-    saveLocalStats(newStats);
+    if (signed) {
+      account.recordRound(gameState.roundId!, {
+        gamesPlayed: 1, gold: newStats.gold-prevStats.gold, silver: newStats.silver-prevStats.silver,
+        bronze: newStats.bronze-prevStats.bronze, losses: newStats.losses-prevStats.losses,
+      });
+    } else saveLocalStats(newStats);
     // After a first finished game, the hint bar is off by default (unless the player chose it).
     if (!settings.roundPlayed) setSetting('roundPlayed', true);
     // Push updated stats back into game state so opponents see updated counts
     onStateChange(setPlayerStats(gameState, myPlayerId, newStats));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFinished, gameState.loser]);
+  }, [isFinished, gameState.loser, account.ready, account.profile?.username]);
 
   // Reset one-shot refs when a new game starts (rematch)
   useEffect(() => {

@@ -33,6 +33,7 @@ export interface Player {
 }
 
 export interface GameState {
+  roundId?: string; // Stable across seats, reloads, and rematch synchronization.
   version: number;
   phase: 'waiting' | 'setup' | 'playing' | 'finished';
   players: Player[];
@@ -168,6 +169,7 @@ export function initGame(playerNames: string[], dealerIndex: number = 0, numberO
 
   return {
     version: 0,
+    roundId: globalThis.crypto?.randomUUID?.(),
     phase: 'setup',
     players,
     drawPile: deck,

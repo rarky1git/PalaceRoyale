@@ -1,0 +1,338 @@
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createECDH, ECDH, randomInt, randomUUID } from 'node:crypto';
+import webpush from 'web-push';
+import type { QueryFn } from './db.js';
+import { ensureSchema } from './db.js';
+
+const STAT_KEYS = ['gold', 'silver', 'bronze', 'losses', 'gamesPlayed'] as const;
+type Stats = Record<(typeof STAT_KEYS)[number], number>;
+const nil: Stats = { gold: 0, silver: 0, bronze: 0, losses: 0, gamesPlayed: 0 };
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const handle = /^[a-z][a-z0-9_]{2,19}$/;
+const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+type Identity = { id: string; verified: boolean };
+type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
+type Deps = {
+  query: QueryFn;
+  identity?: (req: Request) => Promise<Identity | null>;
+  notify?: (subscription: Subscription, id: string) => Promise<unknown>;
+  notificationsAvailable?: boolean;
+};
+
+const configured = process.env.NEON_AUTH_BASE_URL;
+const jwksUrl = process.env.NEON_AUTH_JWKS_URL;
+const trust = (() => {
+  try {
+    if (!configured || !jwksUrl) return null;
+    const auth = new URL(configured), keys = new URL(jwksUrl);
+    return auth.protocol === 'https:' && auth.origin === keys.origin
+      ? { origin: auth.origin, jwks: createRemoteJWKSet(keys) } : null;
+  } catch { return null; }
+})();
+async function identify(req: Request): Promise<Identity | null> {
+  const token = /^Bearer ([^\s]{20,8000})$/.exec(req.headers.get('authorization') ?? '')?.[1];
+  if (!token || !trust) return null;
+  try {
+    const { payload } = await jwtVerify(token, trust.jwks, {
+      issuer: trust.origin, audience: trust.origin, algorithms: ['EdDSA'], requiredClaims: ['sub', 'exp'],
+    });
+    if (!payload.sub || payload.sub.length > 128 || payload.banned === true) return null;
+    return { id: payload.sub, verified: payload.emailVerified === true || payload.email_verified === true };
+  } catch { return null; }
+}
+
+const schema = process.env.VERCEL_ENV === 'production' ? 'palace_accounts' : 'palace_accounts_preview';
+const ddl = [
+  `CREATE SCHEMA IF NOT EXISTS ${schema}`,
+  `REVOKE ALL ON SCHEMA ${schema} FROM PUBLIC`,
+  `CREATE TABLE IF NOT EXISTS ${schema}.profiles (
+    id text PRIMARY KEY, username text NOT NULL UNIQUE,
+    last_friend timestamptz, last_nudge timestamptz
+  )`,
+  `CREATE TABLE IF NOT EXISTS ${schema}.stat_events (
+    account text NOT NULL REFERENCES ${schema}.profiles(id), source uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('import','round')), totals jsonb NOT NULL,
+    PRIMARY KEY (account,source,kind)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS one_import_per_browser ON ${schema}.stat_events(source) WHERE kind='import'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS one_import_per_account ON ${schema}.stat_events(account) WHERE kind='import'`,
+  `CREATE TABLE IF NOT EXISTS ${schema}.friends (
+    lo text NOT NULL REFERENCES ${schema}.profiles(id), hi text NOT NULL REFERENCES ${schema}.profiles(id),
+    requested_by text NOT NULL, accepted boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (lo,hi), CHECK (lo<>hi AND requested_by IN (lo,hi))
+  )`,
+  `CREATE TABLE IF NOT EXISTS ${schema}.subscriptions (
+    endpoint text PRIMARY KEY, account text NOT NULL REFERENCES ${schema}.profiles(id),
+    p256dh text NOT NULL, auth text NOT NULL, touched_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS subscriptions_account ON ${schema}.subscriptions(account)`,
+  `CREATE TABLE IF NOT EXISTS ${schema}.invites (
+    id uuid PRIMARY KEY, sender text NOT NULL REFERENCES ${schema}.profiles(id), game_code text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS ${schema}.invite_members (
+    invite uuid NOT NULL REFERENCES ${schema}.invites(id) ON DELETE CASCADE,
+    recipient text NOT NULL REFERENCES ${schema}.profiles(id), PRIMARY KEY(invite,recipient)
+  )`,
+  `CREATE INDEX IF NOT EXISTS invite_members_recipient ON ${schema}.invite_members(recipient)`,
+];
+const ready = new WeakMap<QueryFn, Promise<void>>();
+function setup(query: QueryFn) {
+  let current = ready.get(query);
+  if (!current) {
+    current = (async () => {
+      // DDL runs serially under one database statement/advisory lock, including across cold starts.
+      await query(`DO $palace$ BEGIN
+        PERFORM pg_advisory_xact_lock(531229114);
+        ${ddl.map(sql => sql + ';').join('\n')}
+      END; $palace$`);
+    })();
+    ready.set(query, current);
+    current.catch(() => ready.delete(query));
+  }
+  return current;
+}
+
+const response = (body: unknown, status = 200) => Response.json(body, {
+  status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+});
+const failure = (message: string, status = 400) => response({ error: message }, status);
+function validateStats(value: unknown, round: boolean): Stats | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const obj = value as Stats;
+  const stats = { ...nil };
+  for (const k of STAT_KEYS) {
+    if (!Number.isSafeInteger(obj[k]) || obj[k] < 0 || obj[k] > (round ? 1 : 100000)) return null;
+    stats[k] = obj[k];
+  }
+  if (stats.gamesPlayed < 1 || (round && stats.gamesPlayed !== 1)) return null;
+  return stats.gold + stats.silver + stats.bronze + stats.losses <= stats.gamesPlayed ? stats : null;
+}
+function vapid() {
+  const privateKey = process.env.PALACE_PUSH_PRIVATE_KEY ?? '';
+  if (!/^[\w-]{43}$/.test(privateKey)) return null;
+  try {
+    const key = createECDH('prime256v1');
+    key.setPrivateKey(Buffer.from(privateKey, 'base64url'));
+    return { subject: 'https://palace-royale.vercel.app', publicKey: key.getPublicKey().toString('base64url'), privateKey };
+  } catch { return null; }
+}
+function endpoint(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 1200) return false;
+  try {
+    const u = new URL(value);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || u.hash || u.href !== value) return false;
+    if (u.hostname === 'fcm.googleapis.com') return /^\/fcm\/send\/[\w:.-]+$/.test(u.pathname) && !u.search;
+    if (u.hostname === 'updates.push.services.mozilla.com') return /^\/wpush\/v[12]\/[\w.-]+$/.test(u.pathname) && !u.search;
+    if (u.hostname === 'web.push.apple.com') return /^\/[\w.-]+$/.test(u.pathname) && !u.search;
+    return false;
+  } catch { return false; }
+}
+function subscription(value: unknown): Subscription | null {
+  if (!value || typeof value !== 'object') return null;
+  const { endpoint: url, keys } = value as Subscription;
+  if (!endpoint(url) || !keys || typeof keys.auth !== 'string' || typeof keys.p256dh !== 'string'
+    || !/^[\w-]{22}$/.test(keys.auth) || !/^[\w-]{87}$/.test(keys.p256dh)) return null;
+  const key = Buffer.from(keys.p256dh, 'base64url');
+  if (key.length !== 65 || key[0] !== 4) return null;
+  try { ECDH.convertKey(key, 'prime256v1'); } catch { return null; }
+  return { endpoint: url, keys: { auth: keys.auth, p256dh: keys.p256dh } };
+}
+async function notify(sub: Subscription, id: string) {
+  const credentials = vapid();
+  if (!credentials || !endpoint(sub.endpoint)) throw Error('Notifications unavailable');
+  return webpush.sendNotification(sub, JSON.stringify({ invite: id }), { vapidDetails: credentials, TTL: 1800, timeout: 3500 });
+}
+
+async function totals(query: QueryFn, id: string) {
+  const [row] = await query(`SELECT
+    ${STAT_KEYS.map(k => `COALESCE(SUM((totals->>'${k}')::integer),0)::integer AS "${k}"`).join(',')},
+    COALESCE(BOOL_OR(kind='import'),false) AS imported FROM ${schema}.stat_events WHERE account=$1`, [id]);
+  return { stats: Object.fromEntries(STAT_KEYS.map(k => [k, Number(row?.[k] ?? 0)])), imported: Boolean(row?.imported) };
+}
+
+async function friendList(query: QueryFn, id: string) {
+  return query(`SELECT p.username, f.accepted, f.requested_by=$1 AS outgoing,
+    f.accepted AND EXISTS (SELECT 1 FROM ${schema}.subscriptions s WHERE s.account=p.id) AS notifications
+    FROM ${schema}.friends f JOIN ${schema}.profiles p ON p.id=CASE WHEN f.lo=$1 THEN f.hi ELSE f.lo END
+    WHERE f.lo=$1 OR f.hi=$1 ORDER BY p.username LIMIT 100`, [id]);
+}
+
+async function sendNudge(query: QueryFn, id: string, name: string, targets: string[], send: Deps['notify']) {
+  await ensureSchema(query);
+  const invite = randomUUID();
+  const code = Array.from({length: 6}, () => chars[randomInt(chars.length)]).join('');
+  const game = { code, inviteOnly: true, playerCount: targets.length + 1, hostId: 'player-0', players: [{ id: 'player-0', name, emoji: '⚔️' }], state: null, createdAt: Date.now() };
+  const [created] = await query(`WITH candidates AS MATERIALIZED (
+      SELECT p.id FROM ${schema}.profiles p JOIN ${schema}.friends f
+      ON f.lo=least(p.id,$1) AND f.hi=greatest(p.id,$1) AND f.accepted
+      WHERE p.username=ANY($2::text[]) AND p.id<>$1 AND EXISTS (SELECT 1 FROM ${schema}.subscriptions s WHERE s.account=p.id)
+    ), allowed AS (
+      UPDATE ${schema}.profiles AS p SET last_nudge=now()
+      WHERE p.id=$1 AND (last_nudge IS NULL OR last_nudge < now()-interval '90 seconds')
+        AND (SELECT count(*) FROM candidates)=cardinality($2::text[])
+        AND EXISTS (SELECT 1 FROM ${schema}.subscriptions s WHERE s.account=p.id)
+      RETURNING p.id
+    ), game AS (
+      INSERT INTO games(code,data) SELECT $3,$4::jsonb FROM allowed ON CONFLICT DO NOTHING RETURNING code
+    ), invite AS (
+      INSERT INTO ${schema}.invites(id,sender,game_code) SELECT $5,$1,code FROM game RETURNING id
+    ), members AS (
+      INSERT INTO ${schema}.invite_members(invite,recipient) SELECT invite.id,candidates.id FROM invite,candidates RETURNING recipient
+    )
+    SELECT (SELECT count(*)::integer FROM members) AS sent`, [id, targets, code, JSON.stringify(game), invite]);
+  if (created?.sent !== targets.length) return failure('Nudges require notifications on both sides and a 90-second pause between sends. Refresh your friends and try again.', 409);
+
+  const devices = await query(`SELECT account,endpoint,p256dh,auth FROM (
+      SELECT s.*, row_number() OVER(PARTITION BY s.account ORDER BY touched_at DESC) AS rn
+      FROM ${schema}.subscriptions s JOIN ${schema}.invite_members m ON m.recipient=s.account WHERE m.invite=$1
+    ) recent WHERE rn<=3`, [invite]);
+  const delivered = new Set<string>();
+  await Promise.all(devices.map(async d => {
+    const sub = subscription({ endpoint: d.endpoint, keys: { p256dh: d.p256dh, auth: d.auth } });
+    if (!sub) return;
+    try {
+      await (send ?? notify)(sub, invite);
+      delivered.add(String(d.account));
+    } catch (e) {
+      if ([404,410].includes((e as { statusCode?: number })?.statusCode ?? 0)) {
+        await query(`DELETE FROM ${schema}.subscriptions WHERE account=$1 AND endpoint=$2`, [d.account,d.endpoint]).catch(() => {});
+      }
+    }
+  }));
+  return response({ code, invite, sent: targets.length, pushAccepted: delivered.size, playerId: 'player-0' });
+}
+
+export async function accountApi(req: Request, tail: string, deps: Deps): Promise<Response> {
+  const { query } = deps;
+  const enabled = process.env.PALACE_ACCOUNTS_ENABLED === '1';
+  if (!enabled && !deps.identity) return failure('Accounts are not enabled here.', 404);
+  const identity = await (deps.identity ?? identify)(req);
+  if (!identity) return failure('Sign in from the Palace Royale home page.', 401);
+  if (!identity.verified) return failure('Verify your email before opening your account.', 403);
+  const id = identity.id;
+  const method = req.method;
+  if (method !== 'GET' && method !== 'POST') return failure('Method not allowed.', 405);
+  const pushKey = vapid()?.publicKey ?? null;
+  try {
+    let body: Record<string, unknown> = {};
+    if (method === 'POST') {
+      if (!req.headers.get('content-type')?.startsWith('application/json')) return failure('Expected JSON.', 415);
+      const raw = await req.text();
+      if (raw.length > 12000) return failure('Request too large.', 413);
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return failure('Expected an object.');
+      body = data;
+    }
+    await setup(query);
+    if (method === 'POST' && tail === 'profile') {
+      const name = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+      if (!handle.test(name)) return failure('Use 3–20 letters, numbers or underscores, starting with a letter.');
+      const [created] = await query(`INSERT INTO ${schema}.profiles(id,username) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING username`, [id,name]);
+      if (!created) {
+        const [existing] = await query(`SELECT username FROM ${schema}.profiles WHERE id=$1`, [id]);
+        if (!existing) return failure('That username is taken.', 409);
+      }
+    }
+    const [profile] = await query(`SELECT username FROM ${schema}.profiles WHERE id=$1`, [id]);
+    if ((method === 'GET' || method === 'POST') && tail === 'profile') {
+      return response({ username: profile?.username ?? null, ...(await totals(query,id)), pushKey });
+    }
+    if (!profile) return failure('Choose your username first.', 409);
+    if (method === 'GET' && tail === 'social') {
+      await ensureSchema(query);
+      const invites = await query(`SELECT i.id,p.username,i.created_at
+        FROM ${schema}.invite_members m JOIN ${schema}.invites i ON i.id=m.invite
+        JOIN ${schema}.profiles p ON p.id=i.sender
+        JOIN ${schema}.friends f ON f.lo=least(i.sender,$1) AND f.hi=greatest(i.sender,$1) AND f.accepted
+        JOIN games g ON g.code=i.game_code AND g.data->'state'='null'::jsonb
+        WHERE m.recipient=$1 AND i.created_at>now()-interval '30 minutes'
+        ORDER BY i.created_at DESC LIMIT 20`, [id]);
+      return response({ friends: await friendList(query,id), invites });
+    }
+    if (method !== 'POST') return failure('Not found.', 404);
+    if (tail === 'stats/import' || tail === 'stats/round') {
+      const kind = tail === 'stats/import' ? 'import' : 'round';
+      const stats = validateStats(body.stats, kind === 'round');
+      if (typeof body.source !== 'string' || !uuid.test(body.source) || !stats) return failure('Those stats are not valid.');
+      const [created] = await query(`INSERT INTO ${schema}.stat_events(account,source,kind,totals)
+        VALUES($1,$2,$3,$4::jsonb) ON CONFLICT DO NOTHING RETURNING source`, [id,body.source,kind,JSON.stringify(stats)]);
+      if (!created && kind === 'import') {
+        const [own] = await query(`SELECT 1 FROM ${schema}.stat_events WHERE account=$1 AND source=$2 AND kind='import'`, [id,body.source]);
+        if (!own) {
+          const current = await totals(query,id);
+          if (current.imported) return failure('This account has already imported browser stats.',409);
+          return failure('This browser’s stats have already been claimed by another account.', 409);
+        }
+      }
+      return response({ ...(await totals(query,id)), duplicate: !created });
+    }
+    if (tail === 'friends') {
+      const name = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+      if (!handle.test(name) || name === profile.username) return failure('Enter your friend’s exact username.');
+      const [other] = await query(`SELECT id FROM ${schema}.profiles WHERE username=$1`, [name]);
+      if (typeof other?.id !== 'string') return failure('No account matches that username.', 404);
+      if (body.action === 'request') {
+        await query(`WITH can_request AS (
+          UPDATE ${schema}.profiles SET last_friend=now() WHERE id=$1 AND
+            (last_friend IS NULL OR last_friend<now()-interval '8 seconds') AND
+            (SELECT count(*) FROM ${schema}.friends WHERE lo=$1 OR hi=$1)<100
+          RETURNING id
+        ) INSERT INTO ${schema}.friends(lo,hi,requested_by)
+          SELECT least($1,$2),greatest($1,$2),id FROM can_request ON CONFLICT DO NOTHING`, [id,other.id]);
+      } else if (body.action === 'accept') {
+        await query(`UPDATE ${schema}.friends SET accepted=true WHERE lo=least($1,$2) AND hi=greatest($1,$2) AND requested_by=$2`, [id,other.id]);
+      } else if (body.action === 'remove') {
+        await query(`DELETE FROM ${schema}.friends WHERE lo=least($1,$2) AND hi=greatest($1,$2)`, [id,other.id]);
+      } else return failure('Choose a friend action.');
+      return response({ friends: await friendList(query,id) });
+    }
+    if (tail === 'subscription') {
+      if (body.action === 'remove' && endpoint(body.endpoint)) {
+        await query(`DELETE FROM ${schema}.subscriptions WHERE account=$1 AND endpoint=$2`, [id,body.endpoint]);
+        return response({ enabled: false });
+      }
+      const sub = subscription(body.subscription);
+      if (!sub) return failure('This browser’s push subscription is not supported.');
+      if (!pushKey && !deps.notificationsAvailable) return failure('Notifications have not been configured for this release.',503);
+      await query(`INSERT INTO ${schema}.subscriptions(account,endpoint,p256dh,auth) VALUES($1,$2,$3,$4)
+        ON CONFLICT(endpoint) DO UPDATE SET account=excluded.account,p256dh=excluded.p256dh,auth=excluded.auth,touched_at=now()`,
+        [id,sub.endpoint,sub.keys.p256dh,sub.keys.auth]);
+      return response({ enabled: true });
+    }
+    if (tail === 'invites/join') {
+      if (typeof body.inviteId !== 'string' || !uuid.test(body.inviteId)) return failure('Invalid game invite.');
+      const username = String(profile.username);
+      const emoji = typeof body.playerEmoji === 'string' ? Array.from(body.playerEmoji).slice(0,8).join('') : '⚔️';
+      const [grant] = await query(`SELECT i.game_code FROM ${schema}.invite_members m
+        JOIN ${schema}.invites i ON i.id=m.invite
+        JOIN ${schema}.friends f ON f.lo=least(i.sender,$1) AND f.hi=greatest(i.sender,$1) AND f.accepted
+        WHERE m.recipient=$1 AND m.invite=$2 AND i.created_at>now()-interval '30 minutes'`, [id,body.inviteId]);
+      if (typeof grant?.game_code !== 'string') return failure('This game invite is unavailable or has expired.',404);
+      const code = grant.game_code;
+      const [updated] = await query(`UPDATE games SET data=jsonb_set(data,'{players}',data->'players' || jsonb_build_array(
+        jsonb_build_object('id','player-' || jsonb_array_length(data->'players'),'name',$2::text,'emoji',$3::text))), updated_at=now()
+        WHERE code=$1 AND data->>'inviteOnly'='true' AND data->'state'='null'::jsonb
+          AND jsonb_array_length(data->'players') < (data->>'playerCount')::integer
+          AND NOT (data->'players' @> jsonb_build_array(jsonb_build_object('name',$2::text)))
+        RETURNING data`, [code, username,emoji]);
+      const [existing] = updated ? [updated] : await query("SELECT data FROM games WHERE code=$1 AND data->>'inviteOnly'='true'", [code]);
+      const game = existing?.data as {players: {id:string;name:string}[];state?: unknown} | undefined;
+      const seat = game?.players.find(p => p.name===username);
+      if (!seat || !game) return failure('That lobby is full or has already started.',409);
+      return response({code,playerId:seat.id,players:game.players});
+    }
+    if (tail === 'nudges') {
+      if (!pushKey && !deps.notificationsAvailable) return failure('Notifications have not been configured for this release.',503);
+      if (!Array.isArray(body.usernames) || body.usernames.length < 1 || body.usernames.length > 7
+        || body.usernames.some(x => typeof x !== 'string' || !handle.test(x) || x === profile.username)
+        || new Set(body.usernames).size !== body.usernames.length) return failure('Select one to seven friends.');
+      return await sendNudge(query,id,String(profile.username),body.usernames,deps.notify);
+    }
+    return failure('Not found.', 404);
+  } catch (err) {
+    if (err instanceof SyntaxError) return failure('Invalid JSON.');
+    console.error('Palace account operation failed:', tail, (err as { code?: string })?.code ?? 'unknown');
+    return failure('Account service is temporarily unavailable. Try again.', 503);
+  }
+}

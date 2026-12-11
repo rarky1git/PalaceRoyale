@@ -1,3 +1,4 @@
+import { PalaceAccountProvider } from './account/context';
 import { useEffect } from 'react';
 import { RouterProvider } from 'react-router';
 import { router } from './routes';
@@ -12,8 +13,10 @@ export default function App() {
 
   return (
     <SettingsProvider>
-      <RouterProvider router={router} />
-      <AddToHomeScreenModal />
+      <PalaceAccountProvider>
+        <RouterProvider router={router} />
+        <AddToHomeScreenModal />
+      </PalaceAccountProvider>
     </SettingsProvider>
   );
 }
