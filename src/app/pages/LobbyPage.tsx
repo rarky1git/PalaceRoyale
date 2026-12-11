@@ -118,6 +118,11 @@ export default function LobbyPage() {
     pollRef.current = window.setInterval(async () => {
       try {
         const res = await fetch(`${API}/games/${code}`, { headers });
+        if (res.status === 404) {
+          clearInterval(pollRef.current);
+          setError('The host closed this table.');
+          return;
+        }
         const data = await res.json();
         if (!res.ok) return;
         setPlayers(data.players);

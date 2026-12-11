@@ -1,4 +1,5 @@
-import { FriendsPanel, HomeSignIn } from '../account/HomeAccount';
+import { HomeSignIn } from '../account/HomeAccount';
+import { ProfileScreen } from '../account/ProfileScreen';
 import { auth } from '../account/client';
 import { usePalaceAccount } from '../account/context';
 import { useState, useRef, useEffect } from 'react';
@@ -323,7 +324,7 @@ export default function HomePage() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-green-900 via-green-800 to-emerald-900 flex flex-col items-center p-6 text-white">
       <div className="flex-1 flex flex-col items-center justify-center w-full">
-      <div className="flex flex-row items-center gap-3 mb-8 w-full max-w-xs">
+      <div className={`flex flex-row items-center gap-3 w-full ${showFriends ? 'max-w-6xl mb-4' : 'max-w-xs mb-8'}`}>
         <img src="/logo.svg" alt="Palace Royale logo" className="w-16 h-16 rounded-2xl shadow-lg shrink-0" />
         <div className="min-w-0 flex-1 text-left">
           <h1 className="text-3xl font-bold tracking-tight">Palace Royale</h1>
@@ -345,19 +346,18 @@ export default function HomePage() {
       )}
 
       {showFriends && (
-        <div className="flex flex-col gap-4 w-full max-w-sm">
-          <Link replace to={{ search: backSearch.toString() }} className="text-green-300 text-sm self-start hover:text-white">
-            {mode === 'multi-setup' ? '← Back to Online Multiplayer' : '← Back to Home'}
-          </Link>
-          <h2 ref={friendsHeading} tabIndex={-1} className="text-2xl font-bold">Profile &amp; Friends</h2>
+        <div className="flex flex-col gap-4 w-full max-w-6xl">
+          <div className="flex flex-wrap items-center gap-3">
+            <Link replace to={{ search: backSearch.toString() }} className="text-green-300 text-sm hover:text-white">
+              {mode === 'multi-setup' ? '← Back to Online Multiplayer' : '← Back to Home'}
+            </Link>
+          </div>
+          <h2 ref={friendsHeading} tabIndex={-1} className="text-2xl font-bold focus:outline-none">Your profile</h2>
           {!ready ? <p role="status">Checking account…</p> : !identity ? (
             <p>Go back to Home to sign in and manage your friends.</p>
           ) : (
-            <FriendsPanel key={identity.id} inviteId={inviteId}
+            <ProfileScreen key={identity.id} inviteId={inviteId}
               onSignOut={() => { setMode('menu'); setSearch(backSearch, { replace: true }); }}
-              onHost={lobby => navigate('/lobby', { state: { action: 'host-invite', code: lobby.code, playerId: lobby.playerId,
-                playerCount: lobby.playerCount, playerName: lobby.username, playerEmoji: '⚔️',
-                deckCount: Math.ceil(lobby.playerCount / MAX_PLAYERS_PER_DECK), inviteNotice: lobby.inviteNotice } })}
               onJoin={(id, username) => navigate('/lobby', { state: { action: 'join-invite', inviteId: id, playerName: username, playerEmoji } })} />
           )}
         </div>
