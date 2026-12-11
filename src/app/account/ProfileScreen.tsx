@@ -374,10 +374,9 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
         <button className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-semibold text-green-100 hover:bg-white/10" disabled={busy} onClick={closeTable}>Close table</button>
       </div>
     </div>
-    <FeltTable label="Seats at your table" title={players + ' of ' + TABLE_SEATS + ' seats filled'} subtitle="Nudge more friends from your list"
-      seats={Array.from({ length: TABLE_SEATS }, (_, i): FeltSeat => {
-        const spot = ring[i];
-        if (!spot) return { key: 'open-' + i, face: '+', label: 'Open seat', spoken: 'Open seat', tone: 'open' };
+    <FeltTable label="Seats at your table" title={players + ' of ' + ring.length + ' seated'}
+      subtitle={ring.length < TABLE_SEATS ? 'Nudge more friends from your list' : 'Your table is full'}
+      seats={ring.map((spot, i): FeltSeat => {
         const who = spot.seat ? (i === 0 ? 'You' : spot.seat.name) : '@' + spot.user;
         const friendOf = spot.user ? lookOf(spot.user) : undefined;
         const pic = spot.seat ? <SeatFace image={spot.seat.image} emoji={spot.seat.emoji || face(null, spot.seat.name)} />
