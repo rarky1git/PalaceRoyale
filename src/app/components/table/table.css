@@ -672,6 +672,7 @@ button.pc { cursor: default; }
   box-shadow: inset 0 0 0 1px rgba(120, 90, 30, 0.45);
   font-size: 0.85rem;
   line-height: 1;
+  overflow: hidden;
 }
 .opponent-seat.is-active .seat-plaque { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 0 0 2px rgba(255, 236, 170, 0.9), 0 0 18px 4px rgba(250, 204, 21, 0.45); }
 .seat-stats { font: 600 10px/1 system-ui, sans-serif; color: #fde68a; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }

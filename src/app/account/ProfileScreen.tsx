@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { accountRequest, auth, disablePush, enablePush, message, pushIsOn, supportedPush, type Friend, type Invite, type RecentTable } from './client';
+import { accountRequest, auth, disablePush, enablePush, message, pushIsOn, squareImage, supportedPush, type Crew, type Friend, type Invite, type RecentTable } from './client';
+import { SeatFace, safeImage } from '../lib/avatar';
+import { FeltTable, type FeltSeat } from '../components/table/FeltTable';
 import { usePalaceAccount } from './context';
 import { Migration, StatLine, btn, input, primary } from './HomeAccount';
 import { API, API_HEADERS } from '../lib/api';
@@ -8,20 +10,16 @@ import { initGame, MAX_DECKS, MAX_PLAYERS_PER_DECK } from '../game-engine';
 
 const LOOKS = ['🦆', '🐻', '🦁', '🐸', '🦊', '🐺', '🦝', '🐼', '🦋', '🐠', '🦄', '🐯'];
 const TABLE_SEATS = 8;
-/** Seat centres around the oval, starting with you at the bottom. */
-const SEAT_SPOTS: [number, number][] = [[50, 88], [19, 79], [6, 50], [19, 21], [50, 12], [81, 21], [94, 50], [81, 79]];
-const felt: CSSProperties = {
-  background: 'radial-gradient(ellipse at 50% 40%, #3f7458 0%, #173c2c 72%)',
-  border: '14px solid #4a2a17',
-  boxShadow: 'inset 0 0 0 2px #d9b46a, inset 0 0 40px rgba(0,0,0,0.5), 0 22px 34px -10px rgba(0,0,0,0.6)',
-};
 const card = 'rounded-2xl border border-white/10 bg-white/[0.07] p-4';
 const label = 'text-[11px] font-bold tracking-[0.12em] text-green-300';
 const nudgeBtn = 'inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-bold whitespace-nowrap disabled:opacity-60';
 
-type Seat = { id: string; name: string; emoji?: string; user?: string };
+type Seat = { id: string; name: string; emoji?: string; user?: string; image?: string };
 type OpenTable = { code: string; invite: string; invited: string[] };
-type Social = { friends: Friend[]; invites: Invite[]; tables?: RecentTable[] };
+type Social = { friends: Friend[]; invites: Invite[]; tables?: RecentTable[]; crews?: Crew[] };
+type CrewDraft = { id?: string; name: string; members: string[] };
+type Filter = 'all' | 'online' | 'ready';
+const CREW_MAX = TABLE_SEATS - 1;
 type NudgeResult = { code: string; invite: string; sent: number; pushAccepted: number };
 
 const tableKey = (id: string) => 'palace-open-table:' + id;
@@ -39,6 +37,15 @@ function saveTable(id: string, table: OpenTable | null) {
     if (table) sessionStorage.setItem(tableKey(id), JSON.stringify(table));
     else sessionStorage.removeItem(tableKey(id));
   } catch { /* the table still works on this page */ }
+}
+/** A round face: picture, emoji or initial, with a green dot when the friend is online. */
+function Avatar({ look, name, image, online, className }: { look?: string | null; name: string; image?: string | null; online?: boolean; className: string }) {
+  return <span className={'relative grid shrink-0 place-items-center rounded-full font-extrabold text-[#f6e0a6] ' + className} aria-hidden="true">
+    <span className="grid h-full w-full place-items-center overflow-hidden rounded-full">
+      <SeatFace image={look === 'image' ? image : null} emoji={face(look === 'image' ? 'initial' : look, name)} />
+    </span>
+    {online && <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-green-400 ring-2 ring-[#173c2c]" />}
+  </span>;
 }
 const shortDate = (at: string) => {
   const d = new Date(at);
@@ -62,7 +69,11 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [onlyReady, setOnlyReady] = useState(false);
+  const [filter, setFilter] = useState<Filter>('all');
+  const [crews, setCrews] = useState<Crew[]>([]);
+  const [draft, setDraft] = useState<CrewDraft | null>(null);
+  const crewName = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const [table, setTableState] = useState<OpenTable | null>(() => (id ? readTable(id) : null));
   const [seats, setSeats] = useState<Seat[]>([]);
   const [decks, setDecks] = useState(1);
@@ -79,10 +90,10 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
   useEffect(() => { setNickname(profile?.nickname ?? ''); setLook(profile?.look ?? 'initial'); }, [profile?.nickname, profile?.look]);
 
   const apply = useCallback((data: Social) => {
-    setFriends(data.friends); setInvites(data.invites); setTables(data.tables ?? []);
+    setFriends(data.friends); setInvites(data.invites); setTables(data.tables ?? []); setCrews(data.crews ?? []);
   }, []);
   useEffect(() => {
-    setFriends([]); setInvites([]); setTables([]); setPush(false); setNotice(''); setError('');
+    setFriends([]); setInvites([]); setTables([]); setCrews([]); setDraft(null); setPush(false); setNotice(''); setError('');
     if (!id || !name) return;
     // Guard a slow response so it can never be displayed for a different account.
     let stopped = false;
@@ -180,7 +191,7 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
       const players = seats;
       if (players.length < 2) throw Error('Wait for at least one friend to sit down.');
       const minimum = Math.ceil(players.length / MAX_PLAYERS_PER_DECK);
-      const state = initGame(players.map(p => p.name), 0, Math.max(decks, minimum), players.map(p => p.emoji || '🦆'));
+      const state = initGame(players.map(p => p.name), 0, Math.max(decks, minimum), players.map(p => p.emoji || '🦆'), players.map(p => safeImage(p.image) ?? undefined));
       const res = await fetch(`${API}/games/${code}`, { method: 'PUT', headers: API_HEADERS, body: JSON.stringify({ state, playerId: 'player-0' }) });
       if (!res.ok) throw Error((await res.json().catch(() => ({}))).error || 'Could not start the game.');
       setTable(null);
@@ -194,9 +205,55 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
       await refresh();
       try {
         if (nickname.trim()) localStorage.setItem('palace-player-name', nickname.trim());
-        if (look !== 'initial') localStorage.setItem('palace-player-emoji', look);
+        if (look !== 'initial' && look !== 'image') localStorage.setItem('palace-player-emoji', look);
       } catch { /* guest games keep their own name */ }
       setNotice('Your look is saved. Friends see it at the table.');
+    });
+  }
+
+  function uploadPicture(file: File | undefined) {
+    if (!file) return;
+    void run(async () => {
+      if (!id) return;
+      const data = await squareImage(file);
+      await accountRequest('profile/image', { data }, id);
+      await refresh();
+      setLook('image');
+      setNotice('Your picture is saved. Friends see it at the table.');
+    });
+  }
+  function removePicture() {
+    void run(async () => {
+      if (!id) return;
+      await accountRequest('profile/image', { action: 'remove' }, id);
+      await refresh();
+      setNotice('Your picture is removed. Your seat shows your initial.');
+    });
+  }
+  function setOnline(showOnline: boolean) {
+    void run(async () => {
+      if (!id) return;
+      await accountRequest('profile/privacy', { showOnline }, id);
+      await refresh();
+    });
+  }
+  function editCrew(next: CrewDraft) {
+    setDraft(next); setError(''); setNotice('');
+    window.setTimeout(() => crewName.current?.focus(), 50);
+  }
+  function saveCrew() {
+    if (!draft) return;
+    void run(async () => {
+      const result = await accountRequest<{ crews: Crew[] }>('crews', { action: 'save', ...(draft.id ? { id: draft.id } : {}), name: draft.name, usernames: draft.members }, id);
+      setCrews(result.crews); setDraft(null);
+      setNotice('Saved “' + draft.name.trim() + '”. Nudge the whole crew from Start a game.');
+    });
+  }
+  function deleteCrew(crewId: string, title: string) {
+    void run(async () => {
+      const result = await accountRequest<{ crews: Crew[] }>('crews', { action: 'delete', id: crewId }, id);
+      setCrews(result.crews); setDraft(null);
+      setNotice('Deleted “' + title + '”.');
     });
   }
 
@@ -225,7 +282,9 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
   const lookChanged = (nickname.trim() || null) !== (profile.nickname ?? null) || look !== (profile.look ?? 'initial');
   const friendsOnly = friends.filter(f => f.accepted);
   const canNudge = (f: Friend) => f.accepted && f.notifications;
-  const listed = onlyReady ? friends.filter(canNudge) : friends;
+  const onlineCount = friendsOnly.filter(f => f.online).length;
+  const listed = (filter === 'ready' ? friends.filter(canNudge) : filter === 'online' ? friends.filter(f => f.accepted && f.online) : friends)
+    .slice().sort((a, b) => Number(Boolean(b.accepted && b.online)) - Number(Boolean(a.accepted && a.online)));
   const ordered = inviteId ? [...invites].sort((a, b) => Number(b.id === inviteId) - Number(a.id === inviteId)) : invites;
   const lookOf = (username: string) => friends.find(f => f.username === username);
 
@@ -246,9 +305,7 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
   const profileColumn = <div className={'flex min-w-0 flex-col gap-4 ' + (table ? 'order-2 lg:order-1' : '')}>
     <section aria-label="Your profile" className={card + ' space-y-4'}>
       <div className="flex items-center gap-4">
-        <div className="grid h-20 w-20 shrink-0 place-items-center rounded-full border-2 border-[#d9b46a] bg-[#0f1713] text-4xl font-extrabold text-[#f6e0a6]" aria-hidden="true">
-          {face(profile.look, shownName)}
-        </div>
+        <Avatar look={profile.look} name={shownName} image={profile.image} className="h-20 w-20 border-2 border-[#d9b46a] bg-[#0f1713] text-4xl" />
         <div className="min-w-0 flex-1">
           <p className="font-[Georgia,serif] text-2xl leading-tight text-[#fbf6ea] break-words">{shownName}</p>
           <p className="text-sm text-green-200">@{name}</p>
@@ -256,6 +313,11 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
         </div>
       </div>
       <StatLine stats={profile.stats} />
+      <label className="flex min-h-11 items-center gap-3 text-sm text-green-100">
+        <input type="checkbox" className="h-5 w-5 accent-yellow-500" checked={profile.showOnline !== false} disabled={busy}
+          onChange={e => setOnline(e.target.checked)} />
+        Show friends when I’m online
+      </label>
       <div className="flex flex-wrap gap-2">
         <Migration key={id} />
         <button className={btn} disabled={busy} onClick={() => void run(async () => { saveTable(identity.id, null); await signOut(); onSignOut(); })}>Sign out</button>
@@ -270,15 +332,25 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
       <fieldset>
         <legend className="mb-2 text-sm text-green-100">Seat picture</legend>
         <div className="flex flex-wrap gap-2">
-          {['initial', ...LOOKS].map(option => {
+          {[...(safeImage(profile.image) ? ['image'] : []), 'initial', ...LOOKS].map(option => {
             const on = option === look;
             return <button key={option} type="button" aria-pressed={on}
-              aria-label={option === 'initial' ? 'Use your initial' : 'Use ' + option}
+              aria-label={option === 'image' ? 'Use your picture' : option === 'initial' ? 'Use your initial' : 'Use ' + option}
               onClick={() => setLook(option)}
-              className={'grid h-11 w-11 place-items-center rounded-full text-xl transition-colors ' + (on ? 'border-2 border-yellow-400 bg-yellow-400/25' : 'border-2 border-transparent bg-black/25 hover:bg-black/40')}>
-              {option === 'initial' ? <span className="text-lg font-extrabold text-[#f6e0a6]">{initial}</span> : option}
+              className={'grid h-11 w-11 place-items-center overflow-hidden rounded-full text-xl transition-colors ' + (on ? 'border-2 border-yellow-400 bg-yellow-400/25' : 'border-2 border-transparent bg-black/25 hover:bg-black/40')}>
+              {option === 'image' ? <SeatFace image={profile.image} emoji={initial} />
+                : option === 'initial' ? <span className="text-lg font-extrabold text-[#f6e0a6]">{initial}</span> : option}
             </button>;
           })}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input ref={picker} type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*" className="sr-only" tabIndex={-1}
+            aria-hidden="true" onChange={e => { uploadPicture(e.target.files?.[0]); e.target.value = ''; }} />
+          <button type="button" className={btn + ' min-h-11'} disabled={busy} onClick={() => picker.current?.click()}>
+            {safeImage(profile.image) ? 'Change picture' : 'Upload a picture'}
+          </button>
+          {safeImage(profile.image) && <button type="button" className="min-h-11 px-1 text-sm text-green-300/80 underline-offset-2 hover:underline" disabled={busy} onClick={removePicture}>Remove picture</button>}
+          <span className="w-full text-xs text-green-200/80">We crop it to a square and shrink it. Friends and anyone at your table can see it.</span>
         </div>
       </fieldset>
       <div className="flex items-center gap-3">
@@ -296,28 +368,22 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
           {onTheWay.length ? seated.length + ' seated, ' + onTheWay.length + ' on the way' : seated.length ? 'Everyone you nudged is here' : 'Waiting for friends'}
         </p>
       </div>
-      <button className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-semibold text-green-100 hover:bg-white/10" disabled={busy} onClick={closeTable}>Close table</button>
-    </div>
-    <div className="relative w-full rounded-[999px] aspect-[4/3] sm:aspect-[16/9]" style={felt}>
-      <div className="absolute left-1/2 top-1/2 flex w-1/2 -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1 text-center">
-        <span className="font-[Georgia,serif] text-base text-[#f6e0a6]">{players} of {TABLE_SEATS} seats filled</span>
-        <span className="hidden text-xs text-[#fbf6ea] sm:block">Nudge more friends from your list</span>
+      <div className="flex flex-wrap gap-2">
+        <button className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-semibold text-green-100 hover:bg-white/10" disabled={busy || !!draft}
+          onClick={() => editCrew({ name: '', members: [...seatedUsers, ...onTheWay].filter(u => friendsOnly.some(f => f.username === u)).slice(0, CREW_MAX) })}>Save as crew</button>
+        <button className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-semibold text-green-100 hover:bg-white/10" disabled={busy} onClick={closeTable}>Close table</button>
       </div>
-      {SEAT_SPOTS.map(([x, y], i) => {
-        const spot = ring[i];
-        const who = spot?.seat ? (i === 0 ? 'You' : spot.seat.name) : spot?.user ? '@' + spot.user : 'Open seat';
-        const pic = spot?.seat ? (spot.seat.emoji || face(null, spot.seat.name)) : spot?.user ? face(lookOf(spot.user)?.look, spot.user) : '+';
-        const color = !spot ? 'rgba(246,224,166,0.35)' : spot.here ? '#d9b46a' : '#c084fc';
-        return <div key={i} className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1" style={{ left: x + '%', top: y + '%' }}>
-          <span className={'grid h-10 w-10 place-items-center rounded-full text-xl font-extrabold text-[#f6e0a6] sm:h-[52px] sm:w-[52px] sm:text-[26px] ' + (spot && !spot.here ? 'opacity-75' : '')}
-            style={{ background: spot ? '#0f1713' : 'rgba(0,0,0,0.25)', border: `2px ${spot && !spot.here ? 'dashed' : 'solid'} ${color}` }}
-            aria-hidden="true">{pic}</span>
-          <span className="sr-only">{who}{spot && !spot.here ? ', nudged and on the way' : ''}</span>
-          <span aria-hidden="true" className="hidden max-w-[9rem] truncate rounded-full px-2 py-0.5 text-xs font-bold sm:block"
-            style={{ background: 'rgba(15,23,19,0.85)', border: `1px solid ${color}` }}>{who}{spot && !spot.here ? ' · nudged' : ''}</span>
-        </div>;
-      })}
     </div>
+    <FeltTable label="Seats at your table" title={players + ' of ' + ring.length + ' seated'}
+      subtitle={ring.length < TABLE_SEATS ? 'Nudge more friends from your list' : 'Your table is full'}
+      seats={ring.map((spot, i): FeltSeat => {
+        const who = spot.seat ? (i === 0 ? 'You' : spot.seat.name) : '@' + spot.user;
+        const friendOf = spot.user ? lookOf(spot.user) : undefined;
+        const pic = spot.seat ? <SeatFace image={spot.seat.image} emoji={spot.seat.emoji || face(null, spot.seat.name)} />
+          : <SeatFace image={friendOf?.look === 'image' ? friendOf.image : null} emoji={face(friendOf?.look === 'image' ? 'initial' : friendOf?.look, spot.user!)} />;
+        return spot.here ? { key: 'seat-' + i, face: pic, label: who, spoken: who, tone: 'here' }
+          : { key: 'seat-' + i, face: pic, label: who + ' · nudged', spoken: who + ', nudged and on the way', tone: 'coming' };
+      })} />
     <div className="flex flex-wrap items-end gap-4 rounded-2xl border border-white/10 bg-white/[0.07] p-4">
       <div className="flex flex-col gap-1.5">
         <span id="decks-label" className="text-sm text-green-200">Card decks</span>
@@ -342,9 +408,35 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
     {onTheWay.length > 0 && seated.length > 0 && <p className="text-xs text-green-200">If you start now, friends still on the way can’t join this game.</p>}
   </section>;
 
+  const faces = (members: string[]) => <div className="flex flex-wrap gap-1" aria-hidden="true">
+    {members.map(u => { const f = lookOf(u); return <Avatar key={u} look={f?.look} name={f?.nickname || u} image={f?.image} online={f?.online} className="h-9 w-9 bg-black/30 text-base" />; })}
+  </div>;
   const startCards = !table && <section aria-labelledby="start-heading" className="space-y-3">
-    <h3 id="start-heading" className={label}>START A GAME</h3>
-    {tables.length > 0 ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 id="start-heading" className={label}>START A GAME</h3>
+      <button className={btn + ' min-h-11'} disabled={busy || !!draft || !friendsOnly.length} onClick={() => editCrew({ name: '', members: [] })}>New crew</button>
+    </div>
+    {(tables.length > 0 || crews.length > 0) ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {crews.map(c => {
+        const able = c.members.filter(u => friends.some(f => f.username === u && canNudge(f)));
+        const here = c.members.filter(u => lookOf(u)?.online).length;
+        return <div key={c.id} className="flex flex-col gap-2.5 rounded-2xl p-3.5" style={{ background: 'radial-gradient(ellipse at 50% 0%, #4a3a6b 0%, #241a3a 85%)', border: '2px solid #6b3f24', boxShadow: 'inset 0 0 0 1px #c4a5ff' }}>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="min-w-0 truncate font-[Georgia,serif] text-[17px] text-[#fbf6ea]">{c.name}</span>
+            <span className="shrink-0 text-xs text-purple-200">Saved crew</span>
+          </div>
+          {c.members.length ? faces(c.members) : <p className="text-sm text-purple-100">No members are still friends.</p>}
+          <p className="text-sm text-purple-100 break-words">{c.members.map(u => '@' + u).join(', ')}{here ? ' · ' + here + ' online' : ''}</p>
+          <div className="mt-auto flex gap-2">
+            <button className="min-h-11 flex-1 rounded-xl bg-yellow-500 text-[15px] font-extrabold text-[#241a12] hover:bg-yellow-400 disabled:opacity-50"
+              disabled={busy || !push || !able.length} onClick={() => nudge(c.members)} aria-label={'Nudge the ' + c.name + ' crew'}>
+              {!able.length ? 'Notifications off' : 'Nudge ' + (able.length === c.members.length ? 'all ' + able.length : able.length + ' of ' + c.members.length)}
+            </button>
+            <button className="min-h-11 rounded-xl border border-white/25 px-3 text-sm font-semibold text-[#fbf6ea] hover:bg-white/10" disabled={busy || !!draft}
+              onClick={() => editCrew({ id: c.id, name: c.name, members: c.members })} aria-label={'Edit the ' + c.name + ' crew'}>Edit</button>
+          </div>
+        </div>;
+      })}
       {tables.map((t, i) => {
         const able = t.members.filter(u => friends.some(f => f.username === u && canNudge(f)));
         return <div key={t.id} className="flex flex-col gap-2.5 rounded-2xl p-3.5" style={{ background: 'radial-gradient(ellipse at 50% 0%, #3f7458 0%, #173c2c 80%)', border: '2px solid #6b3f24', boxShadow: 'inset 0 0 0 1px #d9b46a' }}>
@@ -352,25 +444,54 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
             <span className="font-[Georgia,serif] text-[17px] text-[#fbf6ea]">{i === 0 ? 'Your last table' : 'Earlier table'}</span>
             <span className="text-xs text-[#f6e0a6]">{shortDate(t.at)}</span>
           </div>
-          <div className="text-2xl tracking-wide" aria-hidden="true">{t.members.map(u => face(lookOf(u)?.look, u)).join(' ')}</div>
+          {faces(t.members)}
           <p className="text-sm text-green-100 break-words">{t.members.map(u => '@' + u).join(', ')}</p>
-          <button className="min-h-11 rounded-xl bg-yellow-500 text-[15px] font-extrabold text-[#241a12] hover:bg-yellow-400 disabled:opacity-50"
+          <button className="mt-auto min-h-11 rounded-xl bg-yellow-500 text-[15px] font-extrabold text-[#241a12] hover:bg-yellow-400 disabled:opacity-50"
             disabled={busy || !push || !able.length} onClick={() => nudge(t.members)}
             aria-label={'Rematch with ' + t.members.join(', ')}>
             {able.length === t.members.length ? 'Rematch' : able.length ? 'Rematch ' + able.length + ' of ' + t.members.length : 'Notifications off'}
           </button>
         </div>;
       })}
-    </div> : <p className={card + ' text-sm text-green-100'}>Nudge a friend below to open your table. Once you’ve played together, your last tables show up here for a one-tap rematch.</p>}
+    </div> : <p className={card + ' text-sm text-green-100'}>Nudge a friend below to open your table. Once you’ve played together, your last tables show up here for a one-tap rematch. You can also save a crew of friends you play with often.</p>}
+  </section>;
+
+  const picked = draft?.members ?? [];
+  const crewEditor = draft && <section aria-labelledby="crew-heading" className={card + ' space-y-3 border-purple-300/60'}>
+    <h3 id="crew-heading" className={label}>{draft.id ? 'EDIT CREW' : 'NEW CREW'}</h3>
+    <label className="block text-sm text-green-100">Crew name
+      <input ref={crewName} className={input + ' mt-1'} value={draft.name} maxLength={30} placeholder="Friday night"
+        onChange={e => setDraft({ ...draft, name: e.target.value })} />
+    </label>
+    <fieldset>
+      <legend className="mb-1 text-sm text-green-100">Who’s in it <span className="text-green-200/70">({picked.length} of up to {CREW_MAX})</span></legend>
+      {friendsOnly.length ? <ul className="grid gap-1 sm:grid-cols-2">
+        {friendsOnly.map(f => {
+          const on = picked.includes(f.username);
+          return <li key={f.username}><label className={'flex min-h-11 items-center gap-3 rounded-xl px-2 py-1.5 ' + (on ? 'bg-purple-600/25' : 'hover:bg-white/5')}>
+            <input type="checkbox" className="h-5 w-5 accent-yellow-500" checked={on} disabled={!on && picked.length >= CREW_MAX}
+              onChange={() => setDraft({ ...draft, members: on ? picked.filter(u => u !== f.username) : [...picked, f.username] })} />
+            <Avatar look={f.look} name={f.nickname || f.username} image={f.image} online={f.online} className="h-9 w-9 bg-black/25 text-base" />
+            <span className="min-w-0 truncate">{f.nickname || '@' + f.username}</span>
+          </label></li>;
+        })}
+      </ul> : <p className="text-sm text-green-100">Add friends first, then save them as a crew.</p>}
+    </fieldset>
+    <div className="flex flex-wrap items-center gap-2">
+      <button className={primary + ' min-h-11'} disabled={busy || !draft.name.trim() || !picked.length} onClick={saveCrew}>Save crew</button>
+      <button className={btn + ' min-h-11'} disabled={busy} onClick={() => setDraft(null)}>Cancel</button>
+      {draft.id && <button className="ml-auto min-h-11 px-1 text-sm text-red-200 underline-offset-2 hover:underline" disabled={busy}
+        onClick={() => deleteCrew(draft.id!, draft.name)}>Delete crew</button>}
+    </div>
   </section>;
 
   const friendsList = <section aria-labelledby="friends-heading" className={card + ' space-y-3'}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 id="friends-heading" className={label}>FRIENDS{friendsOnly.length ? ' (' + friendsOnly.length + ')' : ''}</h3>
       <div className="flex gap-1.5" role="group" aria-label="Show friends">
-        {([['All', false], ['Can nudge', true]] as const).map(([text, value]) =>
-          <button key={text} aria-pressed={onlyReady === value} onClick={() => setOnlyReady(value)}
-            className={'min-h-9 rounded-full px-3 text-[13px] font-semibold ' + (onlyReady === value ? 'border border-yellow-500 bg-yellow-500 text-[#241a12]' : 'border border-white/20 text-green-200')}>{text}</button>)}
+        {([['All', 'all'], ['Online' + (onlineCount ? ' (' + onlineCount + ')' : ''), 'online'], ['Can nudge', 'ready']] as const).map(([text, value]) =>
+          <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}
+            className={'min-h-9 rounded-full px-3 text-[13px] font-semibold ' + (filter === value ? 'border border-yellow-500 bg-yellow-500 text-[#241a12]' : 'border border-white/20 text-green-200')}>{text}</button>)}
       </div>
     </div>
     <div className="flex flex-wrap items-center gap-2 rounded-xl bg-black/20 p-2.5 text-sm">
@@ -391,9 +512,10 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
       {listed.map(f => {
         const atTable = table?.invited.includes(f.username) ?? false;
         const here = seatedUsers.includes(f.username);
-        const status = !f.accepted ? (f.outgoing ? 'Request sent' : 'Wants to be friends') : here ? 'Seated at your table' : atTable ? 'Nudged, on the way' : f.notifications ? 'Can be nudged' : 'Notifications off';
+        const base = !f.accepted ? (f.outgoing ? 'Request sent' : 'Wants to be friends') : here ? 'Seated at your table' : atTable ? 'Nudged, on the way' : f.notifications ? 'Can be nudged' : 'Notifications off';
+        const status = f.accepted && f.online ? 'Online now · ' + base.charAt(0).toLowerCase() + base.slice(1) : base;
         return <li key={f.username} className="flex items-center gap-3 border-t border-white/10 py-2.5">
-          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-black/25 text-xl font-extrabold text-[#f6e0a6]" aria-hidden="true">{face(f.look, f.nickname || f.username)}</span>
+          <Avatar look={f.look} name={f.nickname || f.username} image={f.image} online={f.accepted && f.online} className="h-11 w-11 bg-black/25 text-xl" />
           <div className="min-w-0 flex-1">
             <p className="truncate font-semibold">{f.nickname || '@' + f.username}</p>
             <p className="truncate text-xs text-green-200/80">{f.nickname ? '@' + f.username + ' · ' : ''}{status}</p>
@@ -410,7 +532,7 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
             aria-label={'Remove ' + f.username} onClick={() => void run(() => friend(f.username, 'remove'))}>Remove</button>}
         </li>;
       })}
-    </ul> : <p className="text-sm text-green-100">{onlyReady ? 'No friends can be nudged right now.' : 'Add a friend by their exact username to get started.'}</p>}
+    </ul> : <p className="text-sm text-green-100">{filter === 'ready' ? 'No friends can be nudged right now.' : filter === 'online' ? 'No friends are online right now.' : 'Add a friend by their exact username to get started.'}</p>}
     <form className="flex flex-wrap gap-2 border-t border-white/10 pt-3" onSubmit={e => {
       e.preventDefault(); const form = e.currentTarget; const target = String(new FormData(form).get('friend'));
       void run(async () => { await friend(target, 'request'); form.reset(); });
@@ -424,12 +546,13 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
     {profileColumn}
     <div className={'flex min-w-0 flex-col gap-4 ' + (table ? 'order-1 lg:order-2' : '')}>
       {ordered.map(i => <div key={i.id} className={'flex flex-wrap items-center gap-3 rounded-2xl border border-purple-300 bg-purple-600/20 p-3 ' + (i.id === inviteId ? 'ring-2 ring-yellow-300' : '')}>
-        <span className="grid h-11 w-11 place-items-center rounded-full bg-black/25 text-xl font-extrabold text-[#f6e0a6]" aria-hidden="true">{face(lookOf(i.username)?.look, i.username)}</span>
+        <Avatar look={lookOf(i.username)?.look} name={lookOf(i.username)?.nickname || i.username} image={lookOf(i.username)?.image} online={lookOf(i.username)?.online} className="h-11 w-11 bg-black/25 text-xl" />
         <div className="min-w-[10rem] flex-1"><p className="font-bold">@{i.username} wants to play</p><p className="text-sm text-purple-100">Nudged you {shortAgo(i.created_at)}</p></div>
         <button className="min-h-11 rounded-xl bg-yellow-500 px-4 font-extrabold text-[#241a12] hover:bg-yellow-400" onClick={() => onJoin(i.id, name)}>Join table</button>
       </div>)}
       {inviteId && !ordered.some(i => i.id === inviteId) && <p className="text-xs text-green-200">That invite has expired or its game already started.</p>}
       {tablePanel}
+      {crewEditor}
       {startCards}
       {(notice || error || problem) && <div className="space-y-1">
         {problem && <p role="status" className="text-xs text-amber-100">{problem}</p>}

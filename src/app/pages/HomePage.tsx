@@ -1,5 +1,6 @@
 import { HomeSignIn } from '../account/HomeAccount';
 import { ProfileScreen } from '../account/ProfileScreen';
+import { HomeInvites } from '../account/HomeInvites';
 import { auth } from '../account/client';
 import { usePalaceAccount } from '../account/context';
 import { useState, useRef, useEffect } from 'react';
@@ -365,6 +366,7 @@ export default function HomePage() {
 
       {!showFriends && mode === 'menu' && (
         <div className="flex flex-col gap-3 w-full max-w-xs">
+          {auth && identity && <HomeInvites onJoin={(id, username) => navigate('/lobby', { state: { action: 'join-invite', inviteId: id, playerName: username, playerEmoji } })} />}
           {/* Tutorial banner — shown to first-time players */}
           {showTutorial && (
             <TutorialBanner onStart={handleTutorialStart} onDismiss={handleTutorialDismiss} />

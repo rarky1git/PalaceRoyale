@@ -78,6 +78,17 @@ export function PalaceAccountProvider({ children }: { children: ReactNode }) {
     return()=>{clearInterval(timer); window.removeEventListener('online',retry);};
   },[identity?.id,loaded,flush]);
 
+  // Lets friends see a green dot while this tab is open; the server ignores beats less than 20 seconds apart.
+  useEffect(() => {
+    if(!identity || !loaded) return;
+    const id=identity.id;
+    const beat=()=>{ if(document.visibilityState==='visible' && navigator.onLine!==false) void accountRequest('presence',{},id).catch(()=>{}); };
+    beat();
+    const timer=window.setInterval(beat,60000);
+    document.addEventListener('visibilitychange',beat);
+    return()=>{clearInterval(timer); document.removeEventListener('visibilitychange',beat);};
+  },[identity?.id,loaded]);
+
   const recordRound=useCallback((source:string,stats:PlayerStats)=>{
     const account=active.current;
     if(!loaded || !account) return;

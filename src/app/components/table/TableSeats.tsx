@@ -2,6 +2,7 @@
 // centre, holds a real face-down fan, a brass name plaque and their palace in perspective.
 
 import { useEffect, useRef, useState } from 'react';
+import { SeatFace } from '../../lib/avatar';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { Player, PlayerStats } from '../../game-engine';
@@ -198,7 +199,7 @@ function OpponentSeat({ player, turn, isCurrentTurn, isThinking, isSetup, elimin
 
       <div className="seat-plaque" title={player.name} data-anchor={`seat-${player.id}-plaque`}>
         {chatEntry && <ChatBubble text={chatEntry.text} msgId={chatEntry.msgId} />}
-        <span className="seat-plaque-emoji" aria-hidden="true">{player.emoji || DEFAULT_EMOJI}</span>
+        <span className="seat-plaque-emoji" aria-hidden="true"><SeatFace image={player.image} emoji={player.emoji || DEFAULT_EMOJI} /></span>
         <span className="truncate">{player.name}</span>
       </div>
       {status && <span className="seat-status">{status}</span>}

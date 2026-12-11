@@ -42,6 +42,12 @@ needed. Nudges use the existing web push setup below. Schema changes
 (`profiles.nickname`, `profiles.look`, `invite_members.joined`) are added
 automatically on first use.
 
+## Seat pictures, online dots and crews
+
+- **Seat pictures.** The browser crops the chosen photo to the middle square, shrinks it to 160×160 and re-encodes it as WebP (or JPEG), which also drops photo details such as location. `POST /api/account/profile/image` takes the base64 bytes (up to 48 KB), accepts only real WebP, JPEG or PNG bytes, stores them in the `avatars` table in Neon and sets the look to `image`. `{ "action": "remove" }` deletes it. `GET /api/avatar/<username>` serves it publicly with a versioned URL (`?v=N`), a one-year immutable cache, `nosniff` and a locked-down CSP. Nothing else needs setting up: no Blob store and no new environment variables. There is no moderation, so friends and anyone at a table see whatever a player uploads. Game effects still use an emoji, so a picture seat uses the player's initial for those.
+- **Online dots.** While a signed-in tab is visible, it posts `presence` every minute (the server ignores beats less than 20 seconds apart). Accepted friends see a green dot when the player was seen in the last 2 minutes. `POST profile/privacy { "showOnline": false }` hides it.
+- **Saved crews.** `POST crews { "action": "save", "id"?, "name", "usernames" }` saves a named group of 1 to 7 accepted friends (up to 12 crews each), and `{ "action": "delete", "id" }` removes one. `GET social` returns `crews`, with members filtered to current friends. A crew card nudges every member who can be nudged, which opens or grows the table as usual.
+
 ## Rollout
 
 - The browser reaches Neon Auth through this site's own `/api/auth/*` route
