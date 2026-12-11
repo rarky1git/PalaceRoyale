@@ -33,10 +33,15 @@ export function HomeSignIn() {
     const address=email.trim().toLowerCase();
     if(!auth) return;
     const client=auth;
+    // Read the session straight from the server, never from the client's short-lived cache.
+    const fresh=()=>client.getSession({fetchOptions:{headers:{'X-Force-Fetch':'1'}}});
+    const lostSession='You signed in, but this browser didn’t keep the session. Allow cookies for Palace Royale, then sign in again.';
     await run(async()=>{
       if(mode==='verify') {
         const result=await client.emailOtp.verifyEmail({email:address,otp:String(values.get('otp')).trim()});
         if(result.error) throw Error(result.error.message || 'The code did not work.');
+        const {data}=await fresh();
+        if(data?.session?.token && data.user?.emailVerified) { await refresh();setOpen(false);return; }
         switchTo('sign-in'); setInfo('Email verified. Sign in to finish setting up your account.');
         return;
       }
@@ -44,21 +49,31 @@ export function HomeSignIn() {
       if(mode==='sign-up') {
         const result=await client.signUp.email({email:address,password,name:String(values.get('name')).trim(),callbackURL:new URL('/',location.origin).href});
         if(result.error) throw Error(result.error.message || 'Could not create the account.');
-        const result2=await client.getSession();
-        if(result2.data?.user?.emailVerified && result2.data?.session?.token) {
+        const {data}=await fresh();
+        if(data?.user?.emailVerified && data?.session?.token) {
           await refresh();setOpen(false);return;
         }
         switchTo('verify');setInfo('Verify your email first. Use the link or code Neon sent, or request a new code below.');
         return;
       }
-      const result=await client.signIn.email({email:address,password});
-      if(result.error && result.error.code!=='EMAIL_NOT_VERIFIED' && !/not verified/i.test(result.error.message??''))
-        throw Error(result.error.message || 'Sign-in failed.');
-      const {data}=await client.getSession();
-      if(!data?.user?.emailVerified){
-        switchTo('verify');setInfo('Verify your email before signing in.');return;
-      }
-      if(!data.session?.token) throw Error('Could not start a session. Check whether your browser allows sign-in cookies.');
+      // Neon reports an unverified email either as a returned error or a thrown one,
+      // and renames Better Auth's EMAIL_NOT_VERIFIED to email_not_confirmed.
+      const unverified=(e:unknown)=>{
+        const {code,message:text}=(e??{}) as {code?:unknown;message?:unknown};
+        return code==='EMAIL_NOT_VERIFIED'||code==='email_not_confirmed'
+          ||/not verified|not confirmed|verification required/i.test(typeof text==='string'?text:'');
+      };
+      const toVerify=()=>{switchTo('verify');setInfo('Verify your email before signing in. Tap Send a code if you need a new one.');};
+      let result:Awaited<ReturnType<typeof client.signIn.email>>;
+      try { result=await client.signIn.email({email:address,password}); }
+      catch(e) { if(unverified(e)) {toVerify();return;} throw e; }
+      if(result.error && unverified(result.error)) { toVerify();return; }
+      if(result.error) throw Error(result.error.message || 'Sign-in failed.');
+      // The password was accepted. A missing session now means the browser dropped the
+      // cookie, not that the email is unverified, so say that instead of asking for a code.
+      const {data}=await fresh();
+      if(!data?.session?.token || !data.user) throw Error(lostSession);
+      if(!data.user.emailVerified) { switchTo('verify');setInfo('Verify your email before signing in.');return; }
       await refresh();setOpen(false);
     });
   }
@@ -72,8 +87,8 @@ export function HomeSignIn() {
           {mode==='sign-up' && <label className="block text-sm">Name<input name="name" autoComplete="name" required maxLength={48} className={input}/></label>}
           <label className="block text-sm">Email<input name="email" type="email" autoComplete="email" required value={email} onChange={e=>setEmail(e.target.value)} className={input}/></label>
           {mode==='verify'
-            ? <label className="block text-sm">Verification code<input name="otp" inputMode="numeric" autoComplete="one-time-code" required maxLength={12} className={input}/></label>
-            : <label className="block text-sm">Password<input name="password" type="password" autoComplete={mode==='sign-up'?'new-password':'current-password'} minLength={mode==='sign-up'?8:undefined} maxLength={128} required className={input}/></label>}
+            ? <label key="otp" className="block text-sm">Verification code<input name="otp" inputMode="numeric" autoComplete="one-time-code" required maxLength={12} className={input}/></label>
+            : <label key="password" className="block text-sm">Password<input name="password" type="password" autoComplete={mode==='sign-up'?'new-password':'current-password'} minLength={mode==='sign-up'?8:undefined} maxLength={128} required className={input}/></label>}
           {info&&<p role="status" className="text-sm text-green-200">{info}</p>}
           {error&&<p role="alert" className="text-sm text-red-200">{error}</p>}
           <div className="flex flex-wrap gap-2">

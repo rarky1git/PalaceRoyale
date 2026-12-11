@@ -6,7 +6,7 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "test:accounts": "node --import tsx --test tests/accounts.test.ts"
+    "test:accounts": "node --import tsx --test tests/accounts.test.ts tests/auth-proxy.test.ts"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",
