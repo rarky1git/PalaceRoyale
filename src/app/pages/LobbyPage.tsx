@@ -4,7 +4,8 @@ import { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { API, API_HEADERS } from '../lib/api';
 import { initGame } from '../game-engine';
-import { Copy, Check, Users, Loader2 } from 'lucide-react';
+import { Copy, Check, Loader2 } from 'lucide-react';
+import { FeltTable, type FeltSeat } from '../components/table/FeltTable';
 
 // Default emoji palette used as fallback when a player's emoji is missing
 const DEFAULT_EMOJI_FALLBACK = '🦆';
@@ -16,7 +17,7 @@ export default function LobbyPage() {
 
   const [gameCode, setGameCode] = useState('');
   const [playerId, setPlayerId] = useState('');
-  const [players, setPlayers] = useState<{ id: string; name: string; emoji?: string }[]>([]);
+  const [players, setPlayers] = useState<{ id: string; name: string; emoji?: string; image?: string }[]>([]);
   const [playerEmojiMap, setPlayerEmojiMap] = useState<Record<string, string>>({});
   const [expectedCount, setExpectedCount] = useState(playerCount || 2);
   const [error, setError] = useState('');
@@ -152,7 +153,7 @@ export default function LobbyPage() {
     const emojis = players.map(p => p.emoji || playerEmojiMap[p.id] || DEFAULT_EMOJI_FALLBACK);
     // Use host's explicit deck selection directly — do not cap by player count.
     // The host may intentionally use multiple decks with a smaller group.
-    const state = initGame(playerNames, 0, deckCount ?? 1, emojis, players.map(p => safeImage((p as { image?: unknown }).image) ?? undefined));
+    const state = initGame(playerNames, 0, deckCount ?? 1, emojis, players.map(p => safeImage(p.image) ?? undefined));
     try {
       const res = await fetch(`${API}/games/${gameCode}`, {
         method: 'PUT', headers,
@@ -195,66 +196,64 @@ export default function LobbyPage() {
   const isHost = playerId === 'player-0';
   const allJoined = players.length >= expectedCount;
   const inviteOnly = action === 'host-invite' || action === 'join-invite';
+  const mine = Math.max(0, players.findIndex(p => p.id === playerId));
+  const around = [...players.slice(mine), ...players.slice(0, mine)];
+  const waitingFor = Math.max(0, expectedCount - players.length);
+  const seats: FeltSeat[] = [
+    ...around.map(p => {
+      const who = p.id === playerId ? 'You' : p.name;
+      const host = p.id === 'player-0';
+      return { key: p.id, tone: 'here' as const, label: who + (host ? ' · host' : ''), spoken: who + (host ? ', the host' : ''),
+        face: <SeatFace image={p.image} emoji={p.emoji || playerEmojiMap[p.id] || p.name[0]} /> };
+    }),
+    ...Array.from({ length: waitingFor }, (_, i) => ({ key: 'open-' + i, tone: 'open' as const, label: 'Waiting…', spoken: 'Empty seat, waiting for a player',
+      face: <Loader2 className="h-4 w-4 animate-spin text-green-300" /> })),
+  ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-green-900 via-green-800 to-emerald-900 flex flex-col items-center justify-center p-6 text-white gap-6">
-      <button onClick={() => navigate('/')} className="text-green-300 text-sm self-start hover:text-white">← Back</button>
+    <div className="min-h-screen bg-gradient-to-b from-green-900 via-green-800 to-emerald-900 flex flex-col items-center p-6 text-white">
+      <div className="flex w-full max-w-3xl flex-1 flex-col justify-center gap-5">
+        <button onClick={() => navigate('/')} className="self-start text-sm text-green-300 hover:text-white">← Back</button>
 
-      <div className="text-center space-y-2">
-        <h2 className="text-xl font-bold">{inviteOnly ? 'Private Game Lobby' : 'Game Lobby'}</h2>
-        {inviteOnly ? (
-          <p role="status" className="max-w-xs text-green-300 text-sm">{inviteNotice || 'Only invited friends can join.'}</p>
-        ) : <>
-        <div className="flex items-center gap-2 justify-center">
-          <span className="font-mono text-3xl tracking-[0.3em] bg-white/10 px-4 py-2 rounded-xl">{gameCode}</span>
-          <button onClick={copyCode} className="p-2 bg-white/10 rounded-lg hover:bg-white/20">
-            {copied ? <Check className="w-5 h-5 text-green-400" /> : <Copy className="w-5 h-5" />}
-          </button>
-        </div>
-        <p className="text-green-300 text-sm">Share this code with friends</p>
-        </>}
-      </div>
-
-      <div className="w-full max-w-xs space-y-3">
-        <div className="flex items-center gap-2 text-sm text-green-300">
-          <Users className="w-4 h-4" />
-          <span>Players ({players.length}/{expectedCount})</span>
-        </div>
-        {players.map((p, i) => (
-          <div key={p.id} className="flex items-center gap-3 px-4 py-3 bg-white/10 rounded-xl">
-            <div className="w-8 h-8 shrink-0 overflow-hidden bg-yellow-500 rounded-full flex items-center justify-center text-lg">
-              <SeatFace image={(p as { image?: unknown }).image} emoji={p.emoji || playerEmojiMap[p.id] || p.name[0]} />
-            </div>
-            <span className="font-medium">{p.name}</span>
-            {i === 0 && <span className="text-[10px] bg-yellow-500/30 text-yellow-300 px-2 py-0.5 rounded-full ml-auto">Host</span>}
-            {p.id === playerId && <span className="text-[10px] bg-green-500/30 text-green-300 px-2 py-0.5 rounded-full ml-auto">You</span>}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-[11px] font-bold tracking-[0.12em] text-green-300">{inviteOnly ? 'PRIVATE GAME LOBBY' : 'GAME LOBBY'}</h2>
+            <p role="status" className="mt-0.5 text-[15px] text-[#fbf6ea]">
+              {allJoined ? 'Everyone’s here' : players.length + ' of ' + expectedCount + ' seated, waiting for ' + waitingFor + ' more'}
+            </p>
+            {inviteOnly && <p className="text-sm text-green-200">{inviteNotice || 'Only invited friends can join.'}</p>}
           </div>
-        ))}
-        {Array.from({ length: expectedCount - players.length }).map((_, i) => (
-          <div key={`empty-${i}`} className="flex items-center gap-3 px-4 py-3 bg-white/5 rounded-xl border border-dashed border-white/10">
-            <div className="w-8 h-8 bg-white/10 rounded-full flex items-center justify-center">
-              <Loader2 className="w-4 h-4 animate-spin text-green-400" />
-            </div>
-            <span className="text-green-400 text-sm">Waiting...</span>
-          </div>
-        ))}
-      </div>
-
-      {isHost && (
-        <button
-          onClick={startGame}
-          disabled={!allJoined}
-          className="w-full max-w-xs py-3 bg-yellow-500 text-black rounded-xl font-bold text-lg disabled:opacity-40 hover:bg-yellow-400 active:scale-[0.98] transition-all"
-        >
-          {allJoined ? 'Start Game' : `Waiting for players...`}
-        </button>
-      )}
-      {!isHost && (
-        <div className="text-green-300 text-sm flex items-center gap-2">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          Waiting for host to start...
+          {!inviteOnly && <div className="flex items-center gap-2">
+            <span className="sr-only">Game code</span>
+            <span className="rounded-xl border border-[#d9b46a]/60 bg-black/25 px-3 py-1.5 font-mono text-2xl tracking-[0.3em] text-[#f6e0a6]">{gameCode}</span>
+            <button onClick={copyCode} aria-label={copied ? 'Code copied' : 'Copy game code'} className="grid h-11 w-11 place-items-center rounded-xl border border-white/20 bg-black/25 hover:bg-black/40">
+              {copied ? <Check className="h-5 w-5 text-green-400" /> : <Copy className="h-5 w-5" />}
+            </button>
+          </div>}
         </div>
-      )}
+
+        <FeltTable label="Seats at this table" seats={seats}
+          title={players.length + ' of ' + expectedCount + ' seated'}
+          subtitle={allJoined ? (isHost ? 'Start when you’re ready' : 'Waiting for the host to start') : inviteOnly ? 'Waiting for invited friends' : 'Share the code above with friends'} />
+
+        <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.07] p-4">
+          <p className="min-w-[12rem] flex-1 text-sm text-green-200">
+            {isHost
+              ? (deckCount ?? 1) + ((deckCount ?? 1) === 1 ? ' card deck. ' : ' card decks. ') + (allJoined ? 'Everyone has a seat.' : 'The game can start once every seat is filled.')
+              : allJoined ? 'Everyone’s here.' : 'The host starts the game once every seat is filled.'}
+          </p>
+          {isHost ? (
+            <button onClick={startGame} disabled={!allJoined}
+              className={'ml-auto min-h-12 rounded-xl px-5 text-base font-extrabold ' + (allJoined ? 'bg-yellow-500 text-[#241a12] shadow-[0_0_18px_4px_rgba(250,204,21,0.45)] hover:bg-yellow-400' : 'bg-yellow-500/35 text-[#fbf6ea]')}>
+              {allJoined ? 'Start game with ' + players.length : 'Waiting for players'}
+            </button>
+          ) : (
+            <span className="ml-auto flex items-center gap-2 text-sm text-green-200">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Waiting for host to start
+            </span>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

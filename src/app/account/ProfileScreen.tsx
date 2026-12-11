@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { accountRequest, auth, disablePush, enablePush, message, pushIsOn, squareImage, supportedPush, type Crew, type Friend, type Invite, type RecentTable } from './client';
 import { SeatFace, safeImage } from '../lib/avatar';
+import { FeltTable, type FeltSeat } from '../components/table/FeltTable';
 import { usePalaceAccount } from './context';
 import { Migration, StatLine, btn, input, primary } from './HomeAccount';
 import { API, API_HEADERS } from '../lib/api';
@@ -9,13 +10,6 @@ import { initGame, MAX_DECKS, MAX_PLAYERS_PER_DECK } from '../game-engine';
 
 const LOOKS = ['🦆', '🐻', '🦁', '🐸', '🦊', '🐺', '🦝', '🐼', '🦋', '🐠', '🦄', '🐯'];
 const TABLE_SEATS = 8;
-/** Seat centres around the oval, starting with you at the bottom. */
-const SEAT_SPOTS: [number, number][] = [[50, 88], [19, 79], [6, 50], [19, 21], [50, 12], [81, 21], [94, 50], [81, 79]];
-const felt: CSSProperties = {
-  background: 'radial-gradient(ellipse at 50% 40%, #3f7458 0%, #173c2c 72%)',
-  border: '14px solid #4a2a17',
-  boxShadow: 'inset 0 0 0 2px #d9b46a, inset 0 0 40px rgba(0,0,0,0.5), 0 22px 34px -10px rgba(0,0,0,0.6)',
-};
 const card = 'rounded-2xl border border-white/10 bg-white/[0.07] p-4';
 const label = 'text-[11px] font-bold tracking-[0.12em] text-green-300';
 const nudgeBtn = 'inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-bold whitespace-nowrap disabled:opacity-60';
@@ -380,28 +374,17 @@ export function ProfileScreen({ inviteId, onJoin, onSignOut }: {
         <button className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-semibold text-green-100 hover:bg-white/10" disabled={busy} onClick={closeTable}>Close table</button>
       </div>
     </div>
-    <div className="relative w-full rounded-[999px] aspect-[4/3] sm:aspect-[16/9]" style={felt}>
-      <div className="absolute left-1/2 top-1/2 flex w-1/2 -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1 text-center">
-        <span className="font-[Georgia,serif] text-base text-[#f6e0a6]">{players} of {TABLE_SEATS} seats filled</span>
-        <span className="hidden text-xs text-[#fbf6ea] sm:block">Nudge more friends from your list</span>
-      </div>
-      {SEAT_SPOTS.map(([x, y], i) => {
+    <FeltTable label="Seats at your table" title={players + ' of ' + TABLE_SEATS + ' seats filled'} subtitle="Nudge more friends from your list"
+      seats={Array.from({ length: TABLE_SEATS }, (_, i): FeltSeat => {
         const spot = ring[i];
-        const who = spot?.seat ? (i === 0 ? 'You' : spot.seat.name) : spot?.user ? '@' + spot.user : 'Open seat';
-        const friendOf = spot?.user ? lookOf(spot.user) : undefined;
-        const pic = spot?.seat ? <SeatFace image={spot.seat.image} emoji={spot.seat.emoji || face(null, spot.seat.name)} />
-          : spot?.user ? <SeatFace image={friendOf?.look === 'image' ? friendOf.image : null} emoji={face(friendOf?.look === 'image' ? 'initial' : friendOf?.look, spot.user)} /> : '+';
-        const color = !spot ? 'rgba(246,224,166,0.35)' : spot.here ? '#d9b46a' : '#c084fc';
-        return <div key={i} className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1" style={{ left: x + '%', top: y + '%' }}>
-          <span className={'grid h-10 w-10 place-items-center overflow-hidden rounded-full text-xl font-extrabold text-[#f6e0a6] sm:h-[52px] sm:w-[52px] sm:text-[26px] ' + (spot && !spot.here ? 'opacity-75' : '')}
-            style={{ background: spot ? '#0f1713' : 'rgba(0,0,0,0.25)', border: `2px ${spot && !spot.here ? 'dashed' : 'solid'} ${color}` }}
-            aria-hidden="true">{pic}</span>
-          <span className="sr-only">{who}{spot && !spot.here ? ', nudged and on the way' : ''}</span>
-          <span aria-hidden="true" className="hidden max-w-[9rem] truncate rounded-full px-2 py-0.5 text-xs font-bold sm:block"
-            style={{ background: 'rgba(15,23,19,0.85)', border: `1px solid ${color}` }}>{who}{spot && !spot.here ? ' · nudged' : ''}</span>
-        </div>;
-      })}
-    </div>
+        if (!spot) return { key: 'open-' + i, face: '+', label: 'Open seat', spoken: 'Open seat', tone: 'open' };
+        const who = spot.seat ? (i === 0 ? 'You' : spot.seat.name) : '@' + spot.user;
+        const friendOf = spot.user ? lookOf(spot.user) : undefined;
+        const pic = spot.seat ? <SeatFace image={spot.seat.image} emoji={spot.seat.emoji || face(null, spot.seat.name)} />
+          : <SeatFace image={friendOf?.look === 'image' ? friendOf.image : null} emoji={face(friendOf?.look === 'image' ? 'initial' : friendOf?.look, spot.user!)} />;
+        return spot.here ? { key: 'seat-' + i, face: pic, label: who, spoken: who, tone: 'here' }
+          : { key: 'seat-' + i, face: pic, label: who + ' · nudged', spoken: who + ', nudged and on the way', tone: 'coming' };
+      })} />
     <div className="flex flex-wrap items-end gap-4 rounded-2xl border border-white/10 bg-white/[0.07] p-4">
       <div className="flex flex-col gap-1.5">
         <span id="decks-label" className="text-sm text-green-200">Card decks</span>
