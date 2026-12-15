@@ -11,9 +11,12 @@ import { WHATS_NEW_SEEN_KEY, APP_VERSION } from './WhatsNewPage';
 import { VERSION_HISTORY } from '../data/versionHistory';
 import { TUTORIAL_SEEN_KEY } from '../components/TutorialOverlay';
 import { API } from '../lib/api';
+import { SwipeDismiss } from '../components/SwipeDismiss';
 
 const PLAYER_EMOJIS = ['🦆', '🐻', '🦁', '🐸', '🦊', '🐺', '🦝', '🐼', '🦋', '🐠', '🦄', '🐯'];
 const STATS_KEY = 'palace-stats';
+/** savedAt of the newest saved game when the Rejoin prompt was dismissed. A newer save brings it back. */
+const REJOIN_DISMISSED_KEY = 'palace-rejoin-dismissed';
 
 /** Swipeable tutorial banner shown to first-time players */
 function TutorialBanner({ onStart, onDismiss }: { onStart: () => void; onDismiss: () => void }) {
@@ -148,6 +151,16 @@ export default function HomePage() {
     if (showFriends) friendsHeading.current?.focus();
   }, [showFriends]);
   const [savedGames, setSavedGames] = useState<{ code: string; playerId: string; savedAt?: number }[]>([]);
+  const [rejoinDismissedAt, setRejoinDismissedAt] = useState<number>(() => {
+    try { return Number(localStorage.getItem(REJOIN_DISMISSED_KEY)) || 0; } catch { return 0; }
+  });
+  // Hiding the prompt only; the saved game and the online game are untouched.
+  const dismissRejoin = () => {
+    const at = savedGames[0]?.savedAt ?? Date.now();
+    try { localStorage.setItem(REJOIN_DISMISSED_KEY, String(at)); } catch { /* ignore */ }
+    setRejoinDismissedAt(at);
+  };
+  const showRejoin = savedGames.length > 0 && (savedGames[0].savedAt ?? 0) > rejoinDismissedAt;
   const [myStats, setMyStats] = useState<PlayerStats | null>(null);
   // True when the user hasn't seen the What's New page for the current version yet
   const [showWhatsNew] = useState<boolean>(() => {
@@ -396,19 +409,18 @@ export default function HomePage() {
               </div>
             </div>
           )}
-          {savedGames.length > 0 && (
-            <button
-              onClick={() => navigate('/rejoin-games')}
-              className="flex items-center gap-3 w-full px-5 py-4 bg-purple-500/20 border border-purple-400/30 backdrop-blur rounded-xl hover:bg-purple-500/30 active:scale-[0.98] transition-all"
-            >
-              <RefreshCw className="w-6 h-6 text-purple-300" />
-              <div className="text-left">
-                <div className="font-bold text-purple-100">Rejoin Game</div>
-                {savedGames[0].savedAt && (
-                  <div className="text-xs text-purple-400">{formatShortDateTime(savedGames[0].savedAt)}</div>
-                )}
+          {showRejoin && (
+            <SwipeDismiss label="Rejoin game" onOpen={() => navigate('/rejoin-games')} onDismiss={dismissRejoin}>
+              <div className="flex items-center gap-3 w-full px-5 py-4 bg-purple-500/20 border border-purple-400/30 backdrop-blur rounded-xl hover:bg-purple-500/30 transition-colors">
+                <RefreshCw className="w-6 h-6 text-purple-300" />
+                <div className="text-left">
+                  <div className="font-bold text-purple-100">Rejoin Game</div>
+                  {savedGames[0].savedAt && (
+                    <div className="text-xs text-purple-400">{formatShortDateTime(savedGames[0].savedAt)}</div>
+                  )}
+                </div>
               </div>
-            </button>
+            </SwipeDismiss>
           )}
           <button
             onClick={() => setMode('robot-setup')}
@@ -507,18 +519,17 @@ export default function HomePage() {
           {(() => {
             const recent = savedGames[0];
             const isRecent = recent?.savedAt && Date.now() - recent.savedAt < 60 * 60 * 1000;
-            if (!isRecent || !recent) return null;
+            if (!isRecent || !recent || !showRejoin) return null;
             return (
-              <button
-                onClick={() => rejoinGame(recent.code, recent.playerId)}
-                className="flex items-center gap-3 w-full px-4 py-3 bg-purple-500/20 border border-purple-400/30 rounded-xl hover:bg-purple-500/30 active:scale-[0.98] transition-all"
-              >
-                <RefreshCw className="w-5 h-5 text-purple-300 shrink-0" />
-                <div className="text-left">
-                  <div className="text-sm font-bold text-purple-100">Rejoin <span className="font-mono">{recent.code}</span></div>
-                  <div className="text-[11px] text-purple-400">{formatShortDateTime(recent.savedAt)}</div>
+              <SwipeDismiss label={`Rejoin ${recent.code}`} onOpen={() => rejoinGame(recent.code, recent.playerId)} onDismiss={dismissRejoin}>
+                <div className="flex items-center gap-3 w-full px-4 py-3 bg-purple-500/20 border border-purple-400/30 rounded-xl hover:bg-purple-500/30 transition-colors">
+                  <RefreshCw className="w-5 h-5 text-purple-300 shrink-0" />
+                  <div className="text-left">
+                    <div className="text-sm font-bold text-purple-100">Rejoin <span className="font-mono">{recent.code}</span></div>
+                    <div className="text-[11px] text-purple-400">{formatShortDateTime(recent.savedAt)}</div>
+                  </div>
                 </div>
-              </button>
+              </SwipeDismiss>
             );
           })()}
           <button onClick={() => setMode('menu')} className="text-green-300 text-sm self-start hover:text-white">← Back</button>

@@ -626,6 +626,17 @@ function V092Content() {
   );
 }
 
+function V093Content() {
+  return (
+    <>
+      <FeatureSection emoji="👈" title="Dismiss Rejoin Game">
+        <p>Swipe the <strong className="text-white">Rejoin Game</strong> card on Home to the left to reveal an <strong className="text-white">X</strong>, then tap it to hide the card. On a computer, hover over the card and click the small X.</p>
+        <p>Dismissing only hides the card. You stay in the game, and the card comes back the next time you join an online game.</p>
+      </FeatureSection>
+    </>
+  );
+}
+
 // ---- Version history data structure ----
 
 export interface VersionEntry {
@@ -640,6 +651,12 @@ export interface VersionEntry {
  * Add new entries to the TOP of this array with each release.
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: '0.9.3',
+    date: 'December 2026',
+    summary: 'Swipe the Rejoin Game card to dismiss it',
+    Content: V093Content,
+  },
   {
     version: '0.9.2',
     date: 'December 2026',
