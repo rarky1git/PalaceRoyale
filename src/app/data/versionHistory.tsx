@@ -626,6 +626,43 @@ function V092Content() {
   );
 }
 
+function V093Content() {
+  return (
+    <>
+      <FeatureSection emoji="🃏" title="Start a game from your profile">
+        <p>Your profile page now fills the screen on a computer, with your profile on one side and <strong className="text-white">Start a game</strong> on the other. Pick the nickname and seat look friends see at the table, then press <strong className="text-white">Save look</strong>.</p>
+        <p>Press <strong className="text-white">Nudge</strong> next to a friend to open your table. Add more friends with <strong className="text-white">Add to table</strong>, watch each one take a seat, choose how many card decks to use, and press <strong className="text-white">Start game</strong> with whoever has arrived. Your table only shows you and the friends you nudged.</p>
+        <p>Your last tables show up with a <strong className="text-white">Rematch</strong> button that brings the whole group back in one tap.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="🖼️" title="Seat pictures">
+        <p>Choose <strong className="text-white">Upload a picture</strong> on your profile to use a photo as your seat picture. Friends see it in their friends list, at the table, in the lobby and on your seat during the game. You can change or remove it anytime.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="🟢" title="See who's online">
+        <p>Friends who have Palace Royale open show a green dot and <strong className="text-white">Online now</strong>. Use the <strong className="text-white">Online</strong> filter to see just them. To keep yourself hidden, turn off <strong className="text-white">Show friends when I'm online</strong>.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="👥" title="Saved crews">
+        <p>Save a group of up to 7 friends as a crew with <strong className="text-white">New crew</strong>, or press <strong className="text-white">Save as crew</strong> on an open table. Each crew card has a button to nudge everyone at once, and you can edit or delete it later.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="🎪" title="Lobbies at the table">
+        <p>Public and private game lobbies now use the same felt table, with one seat for each player in the game and your seat at the bottom. Empty seats wait for players, and the host starts the game once everyone has arrived.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="📬" title="Invites on Home">
+        <p>When a friend invites you to a game, a <strong className="text-white">wants to play</strong> card shows on Home. Press <strong className="text-white">Join</strong> to take your seat.</p>
+      </FeatureSection>
+
+      <FeatureSection emoji="👈" title="Dismiss Rejoin Game">
+        <p>Swipe the <strong className="text-white">Rejoin Game</strong> card on Home to the left to reveal an <strong className="text-white">X</strong>, then tap it to hide the card. On a computer, hover over the card and click the small X.</p>
+        <p>Dismissing only hides the card. You stay in the game, and the card comes back the next time you join an online game.</p>
+      </FeatureSection>
+    </>
+  );
+}
+
 // ---- Version history data structure ----
 
 export interface VersionEntry {
@@ -640,6 +677,12 @@ export interface VersionEntry {
  * Add new entries to the TOP of this array with each release.
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: '0.9.3',
+    date: 'December 2026',
+    summary: 'Start games from your profile, seat pictures, online dots, saved crews, table lobbies, invites on Home, and a dismissable Rejoin Game card',
+    Content: V093Content,
+  },
   {
     version: '0.9.2',
     date: 'December 2026',
